@@ -125,11 +125,32 @@ curl http://localhost:8080/peers
 | `-model` | `gemma4:12b` | 客户端未指定时的默认模型 |
 | `-peer` | (空) | 要主动连接的 bootstrap 节点多地址,逗号分隔 |
 | `-relay` | (空) | 静态中继节点多地址(对称 NAT 兜底),逗号分隔 |
+| `-identity` | `node.key` | 持久身份私钥文件;PeerID 跨重启不变(设空串则每次随机)|
+| `-p2p-port` | `0` | 固定 libp2p 监听端口(配合公网/中继时地址才稳定);0=随机 |
+| `-relay-server` | `false` | 作为公网中继为他人转发连接(部署在公网 VPS 上时开启)|
+| `-api-key` | (空) | HTTP API 鉴权密钥;非空时接口需带 `X-API-Key` 或 `Bearer`(暴露公网时必设)|
+
+## 出差时用家里的算力(远程访问)
+
+家里机器在 NAT 后面,公网够不着。用一台公网 VPS 当**中继**,把家里算力随身带走:
+
+```bash
+# 1) 公网 VPS:开中继 + 固定端口(记得防火墙放行该端口),记下它的 /p2p/<ID> 地址
+./demodel -relay-server -p2p-port 4001 -api-key 你的密钥
+
+# 2) 家里每台机器:用 VPS 当中继接入(NAT 后也能被找到)
+./demodel -relay /ip4/<VPS_IP>/tcp/4001/p2p/<VPS_ID> -peer /ip4/<VPS_IP>/tcp/4001/p2p/<VPS_ID> -api-key 你的密钥
+
+# 3) 出差的笔记本:同样经 VPS 接入,即可路由到家里机器算
+./demodel -relay /ip4/<VPS_IP>/tcp/4001/p2p/<VPS_ID> -peer /ip4/<VPS_IP>/tcp/4001/p2p/<VPS_ID> -api-key 你的密钥
+```
+
+> 持久身份(`-identity`)让上面这些地址重启后依然有效;一旦服务能从公网访问,**务必设 `-api-key`**,否则等于把显卡敞开给全世界。
 
 ## 下一步可扩展方向
 
-- **跨公网组网**:接入 libp2p DHT + 中继(Circuit Relay),突破家用 NAT
-- **流式输出**:把 Ollama 的 stream 透传到 HTTP/stream
-- **抗审查传输层**:节点流量走 Tor/I2P,对抗流量分析
+- **OpenAI 兼容 API**:`/v1/chat/completions`,让 Cursor/Open WebUI 等客户端直接接入
+- **流式输出**:把 Ollama 的 stream 透传到 HTTP/SSE
+- **可信社区算力池**:私有模式基础上加贡献可见 + 限流/允许名单
 - **激励层(后置)**:为贡献算力的节点引入信誉/Token 结算
 - **权重去中心化存储**:用 IPFS 托管模型权重,按 CID 分发

@@ -52,6 +52,7 @@ go vet ./...                 # 静态检查
 | `internal/p2p/inference.go` | 节点间推理转发协议(handler + 调用方) |
 | `internal/p2p/registry.go` | 线程安全的在线节点表(TTL 剔除掉线节点) |
 | `internal/p2p/psk.go` | 私有网络预共享密钥的加载/生成 |
+| `internal/p2p/identity.go` | 持久身份私钥的加载/生成(PeerID 跨重启不变) |
 
 ## 关键约定与设计
 
@@ -69,7 +70,9 @@ go vet ./...                 # 静态检查
 2. **私有模式不连公共 DHT**:`startDHTDiscovery` 按 `n.private` 分流——私有用自己人 `-peer` 引种,公网才连 IPFS 公共 bootstrap。
 3. **mDNS 在部分 macOS 上不触发**(本机实测过):跨网/同机可靠组网用 `-peer` 显式 bootstrap。
 4. **节点 TTL 15 秒**:刚掉线的节点在被剔除前仍可能被路由选中,导致转发 502。这是已知行为,不是 bug。
-5. **`swarm.key` 绝不入库**:已在 `.gitignore`。任何含密钥的改动都要先确认不会被提交。
+5. **`swarm.key` / `node.key` 绝不入库**:`*.key` 已在 `.gitignore`。`node.key` 是持久身份私钥(等同节点身份证),任何含密钥的改动都要先确认不会被提交。
+6. **暴露公网必设 `-api-key`**:默认绑 `127.0.0.1` 无需鉴权;一旦 `-http`/`-admin` 绑到非本机地址,没有 api-key 等于裸奔(main 里有警告)。后台首页 `/` 不鉴权(只是外壳),数据接口才鉴权。
+7. **远程访问靠中继**:公网 VPS 加 `-relay-server` 当中继,家里机器/笔记本用 `-relay` 接入,突破 NAT。配 `-identity` 持久身份让地址稳定。
 
 ## 远程仓库
 

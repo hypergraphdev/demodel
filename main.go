@@ -34,6 +34,10 @@ func main() {
 	swarmKey := flag.String("swarm-key", "", "私有网络密钥文件路径;指定即启用'可信小圈子'模式(不存在会自动生成)")
 	upnp := flag.Bool("upnp", false, "是否启用 UPnP 自动开放路由器端口(默认关)")
 	maxConc := flag.Int("max-concurrent", 4, "本机最大并发推理数,防 DoS")
+	identity := flag.String("identity", "node.key", "持久身份私钥文件路径;PeerID 跨重启不变(不存在会自动生成;设空串则每次随机)")
+	p2pPort := flag.Int("p2p-port", 0, "固定 libp2p 监听端口(配合公网/中继时地址才稳定);0=随机")
+	relayServer := flag.Bool("relay-server", false, "作为公网中继为他人转发连接(部署在公网 VPS 上时开启)")
+	apiKey := flag.String("api-key", "", "HTTP API 鉴权密钥;非空时 /chat 等接口需带 X-API-Key 或 Bearer(暴露公网时必设)")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -64,6 +68,9 @@ func main() {
 		MaxConcurrent: *maxConc,
 		Hardware:      hw.Label,
 		Power:         hw.Power,
+		IdentityPath:  *identity,
+		P2PPort:       *p2pPort,
+		RelayServer:   *relayServer,
 	})
 	if err != nil {
 		log.Fatalf("启动 P2P 节点失败: %v", err)
@@ -81,7 +88,12 @@ func main() {
 	// 注册推理处理器:让本节点能响应其他节点转发来的请求。
 	node.RegisterInferenceHandler(oc)
 
-	srv := gateway.New(node, oc, *model)
+	// 安全提醒:把服务绑到非本机地址却没设 API Key,等于把算力裸奔到网络上。
+	if *apiKey == "" && (!strings.HasPrefix(*httpAddr, "127.0.0.1") || (*adminAddr != "" && !strings.HasPrefix(*adminAddr, "127.0.0.1"))) {
+		log.Printf("[警告] 服务绑定到了非本机地址但未设 -api-key,任何人都能调用你的算力。建议设置 -api-key。")
+	}
+
+	srv := gateway.New(node, oc, *model, *apiKey)
 
 	// 核心服务 API 与管理后台分两个端口、各跑一个 goroutine,主 goroutine 等退出信号。
 	go func() {

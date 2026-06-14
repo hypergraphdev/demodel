@@ -25,20 +25,38 @@ type Server struct {
 	node         *p2p.Node
 	ollama       *ollama.Client
 	defaultModel string
+	apiKey       string // 非空则数据接口需鉴权(出差/暴露公网时必备)
 }
 
 // New 创建网关。defaultModel 是客户端不指定模型时的默认值(如 gemma4:12b)。
-func New(node *p2p.Node, oc *ollama.Client, defaultModel string) *Server {
-	return &Server{node: node, ollama: oc, defaultModel: defaultModel}
+// apiKey 非空时,/chat /peers /status /serving 需带 X-API-Key 或 Bearer 鉴权。
+func New(node *p2p.Node, oc *ollama.Client, defaultModel, apiKey string) *Server {
+	return &Server{node: node, ollama: oc, defaultModel: defaultModel, apiKey: apiKey}
+}
+
+// auth 包一层鉴权:apiKey 为空时直接放行(默认仅本机可访问,向后兼容);
+// 非空时要求 X-API-Key: <key> 或 Authorization: Bearer <key>。
+func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.apiKey != "" {
+			ok := r.Header.Get("X-API-Key") == s.apiKey ||
+				r.Header.Get("Authorization") == "Bearer "+s.apiKey
+			if !ok {
+				http.Error(w, "未授权:缺少或错误的 API Key", http.StatusUnauthorized)
+				return
+			}
+		}
+		h(w, r)
+	}
 }
 
 // apiMux 注册对外的核心 API 路由(供客户端与后台页面调用)。
 func (s *Server) apiMux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/chat", s.handleChat)
-	mux.HandleFunc("/peers", s.handlePeers)
-	mux.HandleFunc("/status", s.handleStatus)
-	mux.HandleFunc("/serving", s.handleServing)
+	mux.HandleFunc("/chat", s.auth(s.handleChat))
+	mux.HandleFunc("/peers", s.auth(s.handlePeers))
+	mux.HandleFunc("/status", s.auth(s.handleStatus))
+	mux.HandleFunc("/serving", s.auth(s.handleServing))
 	return mux
 }
 

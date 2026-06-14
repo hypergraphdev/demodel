@@ -3,6 +3,7 @@ package p2p
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sync/atomic"
 	"time"
@@ -33,6 +34,9 @@ type Config struct {
 	MaxConcurrent int      // 本机最大并发推理数,防 DoS;<=0 时取默认值
 	Hardware      string   // 本机硬件画像(随心跳广播,供后台展示与路由择优)
 	Power         int      // 本机性能权重 0-100(路由平局时优先选更强的机器)
+	IdentityPath  string   // 持久身份私钥文件路径;非空则 PeerID 跨重启不变
+	P2PPort       int      // 固定 libp2p 监听端口(TCP,非私有时 QUIC 同号);0=随机
+	RelayServer   bool     // 是否作为公网中继为他人转发(部署在公网 VPS 上时开启)
 }
 
 // Node 把 libp2p host、节点发现、心跳广播、在线注册表打包成一个去中心化节点。
@@ -58,10 +62,11 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 	}
 
 	// 监听地址:TCP 必有;QUIC 仅在非私有网络时开(PSK 私有网络与 QUIC 不兼容)。
-	listen := []string{"/ip4/0.0.0.0/tcp/0"}
+	// P2PPort=0 时端口随机;指定后固定端口(配合 VPS 中继 / 防火墙放行,地址才稳定)。
+	listen := []string{fmt.Sprintf("/ip4/0.0.0.0/tcp/%d", cfg.P2PPort)}
 	private := cfg.SwarmKeyPath != ""
 	if !private {
-		listen = append(listen, "/ip4/0.0.0.0/udp/0/quic-v1")
+		listen = append(listen, fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", cfg.P2PPort))
 	}
 
 	opts := []libp2p.Option{
@@ -69,6 +74,21 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 		libp2p.EnableNATService(),   // 帮别的节点探测其公网可达性
 		libp2p.EnableHolePunching(), // DCUtR 打洞,建立 NAT 后的直连
 		libp2p.EnableRelay(),        // 允许借助中继转发(仅客户端,不替别人转发)
+	}
+
+	// 持久身份:让 PeerID 跨重启不变,接入地址才稳定。
+	if cfg.IdentityPath != "" {
+		priv, err := loadOrCreateIdentity(cfg.IdentityPath)
+		if err != nil {
+			return nil, fmt.Errorf("加载身份密钥失败: %w", err)
+		}
+		opts = append(opts, libp2p.Identity(priv))
+	}
+
+	// 公网中继:部署在 VPS 上时开启,为 NAT 后的家用节点转发,实现"出差连家里"。
+	if cfg.RelayServer {
+		opts = append(opts, libp2p.EnableRelayService())
+		log.Printf("[中继] 已启用公网中继服务,可为其他节点转发连接")
 	}
 
 	// UPnP 默认关闭:不自动在路由器上开洞,需要时显式开启。
