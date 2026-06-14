@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p"
@@ -41,6 +42,7 @@ type Node struct {
 	models  []string
 	sem     chan struct{} // 并发推理令牌桶,容量即最大并发数
 	private bool          // 是否运行在 PSK 私有网络
+	serving atomic.Bool   // 本机是否对外提供算力;关闭后退化为纯网关(只转发,不本地算)
 }
 
 // NewNode 启动一个 libp2p 节点。提供 SwarmKeyPath 时进入"可信小圈子"私有网络模式:
@@ -120,6 +122,7 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 		sem:     make(chan struct{}, maxConc),
 		private: private,
 	}
+	n.serving.Store(true) // 默认对外提供算力
 
 	// 开启 mDNS:发现同网段的其他 demodel 节点并自动连接。
 	disc := mdns.NewMdnsService(h, serviceTag, &mdnsNotifee{h: h})
@@ -202,9 +205,23 @@ func (n *Node) Bootstrap(ctx context.Context, addrs []string) {
 	}
 }
 
-// Models 返回本机模型列表。
+// Models 返回本机对外可用的模型列表。关闭算力后返回空——这样路由不会选本机、
+// 心跳也不再向网络宣告本机能跑这些模型,本机自然退化为纯网关。
 func (n *Node) Models() []string {
+	if !n.serving.Load() {
+		return nil
+	}
 	return n.models
+}
+
+// SetServing 运行时切换本机是否对外提供算力(后台开关用)。
+func (n *Node) SetServing(v bool) {
+	n.serving.Store(v)
+}
+
+// Serving 返回本机当前是否对外提供算力。
+func (n *Node) Serving() bool {
+	return n.serving.Load()
 }
 
 // Load 返回本地当前正在处理的推理数(= 已占用的令牌数),供路由决策对比空闲度。

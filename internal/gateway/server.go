@@ -39,6 +39,7 @@ func (s *Server) apiMux() *http.ServeMux {
 	mux.HandleFunc("/chat", s.handleChat)
 	mux.HandleFunc("/peers", s.handlePeers)
 	mux.HandleFunc("/status", s.handleStatus)
+	mux.HandleFunc("/serving", s.handleServing)
 	return mux
 }
 
@@ -147,8 +148,9 @@ func (s *Server) handlePeers(w http.ResponseWriter, _ *http.Request) {
 type statusResponse struct {
 	ID           string   `json:"id"`            // 本节点 PeerID
 	Private      bool     `json:"private"`       // 是否私有网络模式
+	Serving      bool     `json:"serving"`       // 本机是否对外提供算力
 	DefaultModel string   `json:"default_model"` // 不指定模型时的默认值
-	Models       []string `json:"models"`        // 本机能跑的模型
+	Models       []string `json:"models"`        // 本机当前对外可用的模型(关闭算力后为空)
 	Load         int64    `json:"load"`          // 当前并发推理数
 	Capacity     int      `json:"capacity"`      // 最大并发数
 	PeerCount    int      `json:"peer_count"`    // 在线邻居数
@@ -159,6 +161,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, statusResponse{
 		ID:           s.node.Host.ID().String(),
 		Private:      s.node.Private(),
+		Serving:      s.node.Serving(),
 		DefaultModel: s.defaultModel,
 		Models:       s.node.Models(),
 		Load:         s.node.Load(),
@@ -166,6 +169,31 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		PeerCount:    len(s.node.Reg.Alive(time.Now())),
 		Addrs:        s.node.FullAddrs(),
 	})
+}
+
+type servingRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+// handleServing 运行时开关本机算力:关闭后本机不再本地推理也不再替别人算,
+// /chat 请求会被强制转发给网络里能跑该模型的远程节点(方便测试去中心化推理)。
+func (s *Server) handleServing(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "仅支持 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var req servingRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求体不是合法 JSON", http.StatusBadRequest)
+		return
+	}
+	s.node.SetServing(req.Enabled)
+	if req.Enabled {
+		log.Printf("[管理] 本机算力已开启")
+	} else {
+		log.Printf("[管理] 本机算力已关闭(本机退化为纯网关,请求将转发远程)")
+	}
+	writeJSON(w, map[string]bool{"serving": req.Enabled})
 }
 
 // handleAdmin 提供内嵌的 Web 管理后台页面(仅根路径,其余路径返回 404)。

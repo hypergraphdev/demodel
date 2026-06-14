@@ -44,6 +44,12 @@ func (n *Node) RegisterInferenceHandler(gen LocalGenerator) {
 			return
 		}
 
+		// 本机已关闭算力:不替别人算,直接拒绝转发来的请求。
+		if !n.Serving() {
+			writeResp(s, InferResp{Error: "该节点已关闭算力"})
+			return
+		}
+
 		// 限流:已达最大并发则拒绝,防止被刷爆。
 		if !n.TryAcquire() {
 			writeResp(s, InferResp{Error: "节点繁忙,已达最大并发"})

@@ -20,7 +20,7 @@ go vet ./...                 # 静态检查
 ```
 
 **两个端口,职责分开**:核心服务 API(`-http`,默认 8080,供客户端/后台调用)与 Web 管理后台(`-admin`,默认 8081,给人看)各跑一个 HTTP 服务。
-调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,本机状态:`GET /status`(API 与后台两个端口都提供这些接口)。
+调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,本机状态:`GET /status`,开关本机算力:`POST /serving {"enabled":false}`(关闭后退化为纯网关,/chat 强制转发远程)。以上接口 API 与后台两个端口都提供。
 浏览器打开后台地址(默认 http://127.0.0.1:8081/)即 **Web 管理后台**:概览 / 网络节点 / 聊天测试 三个选项卡。
 `/chat` 返回 `served_by`(处理节点的 PeerID)与 `local`(是否本机),后台据此标明结果来自哪个节点。
 
