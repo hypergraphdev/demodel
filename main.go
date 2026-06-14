@@ -24,7 +24,8 @@ import (
 )
 
 func main() {
-	httpAddr := flag.String("http", "127.0.0.1:8080", "网关 HTTP 监听地址(默认仅本机可访问)")
+	httpAddr := flag.String("http", "127.0.0.1:8080", "核心服务 API 监听地址(/chat /peers /status,默认仅本机可访问)")
+	adminAddr := flag.String("admin", "127.0.0.1:8081", "Web 管理后台监听地址,独立端口;设为空串则关闭后台")
 	ollamaURL := flag.String("ollama", "http://localhost:11434", "本地 Ollama API 地址")
 	model := flag.String("model", "gemma4:12b", "默认模型")
 	peers := flag.String("peer", "", "要主动连接的 bootstrap 节点多地址,多个用逗号分隔")
@@ -40,11 +41,15 @@ func main() {
 	oc := ollama.New(*ollamaURL)
 
 	// 启动时问一次 Ollama 本机有哪些模型,作为向网络广播的"能力清单"。
+	// 去中心化的核心:本机能否推理不是前提。Ollama 连不上时以"纯网关"模式启动,
+	// 自己不贡献算力,但仍能把请求转发给网络里能跑该模型的远程节点。
 	models, err := oc.Models(ctx)
 	if err != nil {
-		log.Fatalf("无法连接本地 Ollama(%s): %v", *ollamaURL, err)
+		log.Printf("[警告] 本机 Ollama 不可用(%s): %v —— 以纯网关模式启动,推理将转发给远程节点", *ollamaURL, err)
+		models = nil
+	} else {
+		log.Printf("本机模型: %v", models)
 	}
-	log.Printf("本机模型: %v", models)
 
 	node, err := p2p.NewNode(ctx, p2p.Config{
 		Models:        models,
@@ -72,12 +77,19 @@ func main() {
 
 	srv := gateway.New(node, oc, *model)
 
-	// HTTP 服务在独立 goroutine 跑,主 goroutine 等退出信号。
+	// 核心服务 API 与管理后台分两个端口、各跑一个 goroutine,主 goroutine 等退出信号。
 	go func() {
-		if err := srv.Start(*httpAddr); err != nil {
-			log.Fatalf("网关退出: %v", err)
+		if err := srv.StartAPI(*httpAddr); err != nil {
+			log.Fatalf("核心服务退出: %v", err)
 		}
 	}()
+	if *adminAddr != "" {
+		go func() {
+			if err := srv.StartAdmin(*adminAddr); err != nil {
+				log.Fatalf("管理后台退出: %v", err)
+			}
+		}()
+	}
 
 	log.Println("已就绪。Ctrl+C 退出。")
 	<-ctx.Done()

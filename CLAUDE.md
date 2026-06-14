@@ -13,13 +13,16 @@ demodel 是一个**去中心化 AI 节点**:把本机 Ollama 的推理能力接�
 ```bash
 go build -o demodel .        # 编译
 go vet ./...                 # 静态检查
-./demodel                    # 单机运行(网关默认 127.0.0.1:8080)
+./demodel                    # 单机运行(核心API 127.0.0.1:8080,后台 127.0.0.1:8081)
+./demodel -admin ""          # 关闭 Web 管理后台,只跑核心服务
 ./demodel -swarm-key ./swarm.key   # 私有网络模式(首次自动生成密钥)
 ./demodel -h                 # 查看全部参数
 ```
 
-调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,本机状态:`GET /status`。
-浏览器打开网关根地址(默认 http://127.0.0.1:8080/)即为 **Web 管理后台**:看节点连接情况、就地测试模型。
+**两个端口,职责分开**:核心服务 API(`-http`,默认 8080,供客户端/后台调用)与 Web 管理后台(`-admin`,默认 8081,给人看)各跑一个 HTTP 服务。
+调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,本机状态:`GET /status`(API 与后台两个端口都提供这些接口)。
+浏览器打开后台地址(默认 http://127.0.0.1:8081/)即 **Web 管理后台**:概览 / 网络节点 / 聊天测试 三个选项卡。
+`/chat` 返回 `served_by`(处理节点的 PeerID)与 `local`(是否本机),后台据此标明结果来自哪个节点。
 
 > ⚠️ 没有单元测试。验证靠手动跑节点 + curl。改完务必 `go build` + `go vet`,并实跑一遍 `/chat`。
 > 服务由用户自行启动,通常不需要你来起服务。
@@ -41,8 +44,8 @@ go vet ./...                 # 静态检查
 |------|------|
 | `main.go` | 解析 flag,装配 ollama/node/gateway,处理退出信号 |
 | `internal/ollama/client.go` | 调本机 Ollama API(`Generate` / `Models`) |
-| `internal/gateway/server.go` | HTTP 入口 + 路由决策(`route()` 选节点)+ `/status` 接口 |
-| `internal/gateway/admin.html` | 内嵌(`go:embed`)的 Web 管理后台单页:节点状态 / 邻居表 / 就地测试 |
+| `internal/gateway/server.go` | 核心 API(`StartAPI`)与后台(`StartAdmin`)两个 HTTP 服务 + 路由决策(`route()`)|
+| `internal/gateway/admin.html` | 内嵌(`go:embed`)的后台单页:概览 / 网络节点 / 聊天测试 三选项卡 |
 | `internal/p2p/node.go` | libp2p host 创建、NAT 选项、DHT、心跳广播、并发令牌 |
 | `internal/p2p/discovery.go` | DHT 接入与 rendezvous 节点发现 |
 | `internal/p2p/inference.go` | 节点间推理转发协议(handler + 调用方) |
@@ -55,7 +58,8 @@ go vet ./...                 # 静态检查
 - **负载/限流用信号量**:`Node.sem`(带缓冲 channel)。`TryAcquire()/Release()` 配对使用;`Load()` = `len(sem)`。新增需要占用算力的入口都要走 `TryAcquire`。
 - **`LocalGenerator` 接口**解耦 p2p 与 ollama —— p2p 不直接依赖 ollama 包。
 - **Config 结构体**传参,避免 `NewNode` 参数膨胀。
-- **安全默认值**:网关绑 `127.0.0.1`、`-upnp` 默认关、`-max-concurrent` 默认 4。**不要随意放宽这些默认值。**
+- **本机 Ollama 可选(去中心化核心)**:连不上不退出,以"纯网关"模式启动(空模型列表),`/chat` 自动转发给网络里能跑该模型的远程节点;全网都没有则返回 503。本机能否推理不是前提。
+- **安全默认值**:核心 API 与后台都绑 `127.0.0.1`、`-upnp` 默认关、`-max-concurrent` 默认 4。**不要随意放宽这些默认值。**
 
 ## 容易踩的坑(改之前先知道)
 

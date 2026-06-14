@@ -33,15 +33,27 @@ func New(node *p2p.Node, oc *ollama.Client, defaultModel string) *Server {
 	return &Server{node: node, ollama: oc, defaultModel: defaultModel}
 }
 
-// Start 在 addr(如 :8080)上阻塞运行 HTTP 服务。
-func (s *Server) Start(addr string) error {
+// apiMux 注册对外的核心 API 路由(供客户端与后台页面调用)。
+func (s *Server) apiMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/chat", s.handleChat)
 	mux.HandleFunc("/peers", s.handlePeers)
 	mux.HandleFunc("/status", s.handleStatus)
+	return mux
+}
+
+// StartAPI 在 addr(如 127.0.0.1:8080)上阻塞提供核心服务 API(/chat /peers /status)。
+func (s *Server) StartAPI(addr string) error {
+	log.Printf("核心服务 API 已启动: http://%s/chat", addr)
+	return http.ListenAndServe(addr, s.apiMux())
+}
+
+// StartAdmin 在独立端口提供 Web 管理后台:复用同一套 API,额外挂上后台页面。
+// 后台与核心服务分端口,既便于单独关闭(-admin=""),也避免多份后台相互混淆。
+func (s *Server) StartAdmin(addr string) error {
+	mux := s.apiMux()
 	mux.HandleFunc("/", s.handleAdmin)
-	log.Printf("网关已启动: http://%s/chat", addr)
-	log.Printf("管理后台: http://%s/", addr)
+	log.Printf("管理后台已启动: http://%s/", addr)
 	return http.ListenAndServe(addr, mux)
 }
 
@@ -52,7 +64,8 @@ type chatRequest struct {
 
 type chatResponse struct {
 	Response string `json:"response"`
-	ServedBy string `json:"served_by"` // local 或 远程节点的 PeerID,方便观察路由
+	ServedBy string `json:"served_by"` // 处理该请求的节点 PeerID(本机或远程),方便观察路由
+	Local    bool   `json:"local"`     // 是否由本机处理(便于后台标注"本机/远程")
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +84,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	target, local := s.route(req.Model)
+	// 纯网关模式下本机没有该模型,若网络里也没有节点能跑,直接给出清晰提示。
+	if !local && target == "" {
+		http.Error(w, "网络中暂无能跑该模型的节点: "+req.Model, http.StatusServiceUnavailable)
+		return
+	}
 
 	var (
 		text     string
@@ -78,7 +96,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		servedBy string
 	)
 	if local {
-		servedBy = "local"
+		servedBy = s.node.Host.ID().String()
 		if !s.node.TryAcquire() {
 			http.Error(w, "本节点繁忙,已达最大并发,请稍后重试", http.StatusServiceUnavailable)
 			return
@@ -94,7 +112,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, chatResponse{Response: text, ServedBy: servedBy})
+	writeJSON(w, chatResponse{Response: text, ServedBy: servedBy, Local: local})
 }
 
 // route 选择由谁处理这次请求:在"能跑该模型"的节点里选负载最低的。

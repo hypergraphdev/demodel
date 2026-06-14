@@ -22,7 +22,15 @@
   header h1 { font-size: 18px; margin: 0; }
   header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
   header .dot.on { background: var(--ok); }
+  nav { display: flex; gap: 4px; padding: 0 24px; border-bottom: 1px solid var(--border); }
+  nav button {
+    background: none; border: 0; color: var(--muted); padding: 12px 16px; cursor: pointer;
+    font: inherit; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  }
+  nav button.active { color: var(--text); border-bottom-color: var(--accent); }
   main { max-width: 980px; margin: 0 auto; padding: 24px; }
+  .tab { display: none; }
+  .tab.active { display: block; }
   section { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
   section h2 { margin: 0 0 16px; font-size: 15px; color: var(--muted); font-weight: 600; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
@@ -32,6 +40,8 @@
   .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; }
   .badge.private { background: rgba(79,156,249,.15); color: var(--accent); }
   .badge.public { background: rgba(139,147,163,.15); color: var(--muted); }
+  .badge.gw { background: rgba(210,153,34,.15); color: var(--busy); }
+  .badge.node { background: rgba(63,185,80,.15); color: var(--ok); }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
   th { color: var(--muted); font-weight: 600; }
@@ -44,19 +54,21 @@
     width: 100%; background: var(--bg); color: var(--text);
     border: 1px solid var(--border); border-radius: 8px; padding: 10px; font: inherit;
   }
-  textarea { min-height: 90px; resize: vertical; }
-  button {
+  textarea { min-height: 120px; resize: vertical; }
+  button.primary {
     margin-top: 12px; background: var(--accent); color: #fff; border: 0;
     border-radius: 8px; padding: 10px 20px; font: inherit; cursor: pointer;
   }
-  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary:disabled { opacity: .5; cursor: not-allowed; }
   .result { margin-top: 16px; }
   .result .meta { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .result .served { color: var(--text); }
   pre {
     background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
     padding: 14px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 360px; overflow: auto;
   }
   pre.err { border-color: var(--err); color: var(--err); }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -64,36 +76,61 @@
   <span id="conn" class="dot"></span>
   <h1>demodel 管理后台</h1>
 </header>
+<nav>
+  <button data-tab="overview" class="active">概览</button>
+  <button data-tab="peers">网络节点</button>
+  <button data-tab="chat">聊天测试</button>
+</nav>
 <main>
-  <section>
-    <h2>本节点状态</h2>
-    <div id="status" class="grid"><div class="empty">加载中…</div></div>
-    <label>可接入地址(分享给别人用于 -peer 引种)</label>
-    <ul id="addrs" class="addrs"></ul>
-  </section>
+  <div id="overview" class="tab active">
+    <section>
+      <h2>本节点状态</h2>
+      <div id="status" class="grid"><div class="empty">加载中…</div></div>
+      <label>可接入地址(分享给别人用于 -peer 引种)</label>
+      <ul id="addrs" class="addrs"></ul>
+    </section>
+  </div>
 
-  <section>
-    <h2>网络节点(每 3 秒刷新)</h2>
-    <table>
-      <thead><tr><th>节点 ID</th><th>模型</th><th>负载</th></tr></thead>
-      <tbody id="peers"><tr><td colspan="3" class="empty">加载中…</td></tr></tbody>
-    </table>
-  </section>
+  <div id="peers" class="tab">
+    <section>
+      <h2>网络节点(每 3 秒刷新)</h2>
+      <table>
+        <thead><tr><th>节点 ID</th><th>模型</th><th>负载</th></tr></thead>
+        <tbody id="peers-body"><tr><td colspan="3" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </section>
+  </div>
 
-  <section>
-    <h2>就地测试推理</h2>
-    <label>模型</label>
-    <select id="model"></select>
-    <label>提示词(Prompt)</label>
-    <textarea id="prompt" placeholder="输入一句话测试一下…"></textarea>
-    <button id="send">发送</button>
-    <div id="result" class="result"></div>
-  </section>
+  <div id="chat" class="tab">
+    <section>
+      <h2>就地测试推理</h2>
+      <label>模型(本机 + 网络可用模型)</label>
+      <select id="model"></select>
+      <label>提示词(Prompt)</label>
+      <textarea id="prompt" placeholder="输入一句话测试一下…"></textarea>
+      <button id="send" class="primary">发送</button>
+      <p class="hint">本机没装该模型时,请求会自动转发给网络里能跑它的节点;结果会标明由哪个节点算的。</p>
+      <div id="result" class="result"></div>
+    </section>
+  </div>
 </main>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const short = (id) => id.length > 16 ? id.slice(0, 8) + "…" + id.slice(-6) : id;
+
+let selfID = "";
+
+// 选项卡切换。
+document.querySelectorAll("nav button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+    btn.classList.add("active");
+    $(btn.dataset.tab).classList.add("active");
+  });
+});
 
 // 拉取本机状态 + 邻居,刷新页面。任一失败则把连接指示灯标红。
 async function refresh() {
@@ -102,8 +139,10 @@ async function refresh() {
       fetch("/status").then((r) => r.json()),
       fetch("/peers").then((r) => r.json()),
     ]);
+    selfID = st.id;
     renderStatus(st);
     renderPeers(peers || []);
+    renderModels(st, peers || []);
     $("conn").classList.add("on");
   } catch (e) {
     $("conn").classList.remove("on");
@@ -114,8 +153,12 @@ function renderStatus(s) {
   const mode = s.private
     ? '<span class="badge private">私有网络</span>'
     : '<span class="badge public">公网</span>';
+  const role = (s.models || []).length
+    ? '<span class="badge node">算力节点</span>'
+    : '<span class="badge gw">纯网关(本机无模型)</span>';
   $("status").innerHTML = [
     kv("节点 ID", '<span style="font-family:ui-monospace,monospace;font-size:12px">' + esc(s.id) + "</span>"),
+    kv("角色", role),
     kv("运行模式", mode),
     kv("默认模型", esc(s.default_model)),
     kv("负载 / 容量", s.load + " / " + s.capacity),
@@ -124,14 +167,6 @@ function renderStatus(s) {
   ].join("");
   $("addrs").innerHTML = (s.addrs || []).map((a) => "<li>" + esc(a) + "</li>").join("") ||
     '<li class="empty">暂无(可能尚未监听到地址)</li>';
-
-  // 模型下拉框:保留用户当前选择,默认选中 default_model。
-  const sel = $("model");
-  const prev = sel.value;
-  const models = s.models || [];
-  sel.innerHTML = models.map((m) => "<option>" + esc(m) + "</option>").join("");
-  if (models.includes(prev)) sel.value = prev;
-  else if (models.includes(s.default_model)) sel.value = s.default_model;
 }
 
 function kv(k, v) {
@@ -140,16 +175,30 @@ function kv(k, v) {
 
 function renderPeers(list) {
   if (!list.length) {
-    $("peers").innerHTML = '<tr><td colspan="3" class="empty">暂无其他在线节点</td></tr>';
+    $("peers-body").innerHTML = '<tr><td colspan="3" class="empty">暂无其他在线节点</td></tr>';
     return;
   }
-  $("peers").innerHTML = list.map((p) =>
+  $("peers-body").innerHTML = list.map((p) =>
     "<tr><td class='id'>" + esc(p.id) + "</td><td>" +
     esc((p.models || []).join(", ")) + "</td><td>" + p.load + "</td></tr>"
   ).join("");
 }
 
-// 发送测试推理:计时并展示 served_by(谁算的)。
+// 模型下拉框 = 本机模型 ∪ 所有邻居模型,这样纯网关也能选到远程能跑的模型来测。
+function renderModels(s, peers) {
+  const set = new Set(s.models || []);
+  peers.forEach((p) => (p.models || []).forEach((m) => set.add(m)));
+  const models = [...set].sort();
+  const sel = $("model");
+  const prev = sel.value;
+  sel.innerHTML = models.length
+    ? models.map((m) => "<option>" + esc(m) + "</option>").join("")
+    : '<option value="">(网络中暂无可用模型)</option>';
+  if (models.includes(prev)) sel.value = prev;
+  else if (models.includes(s.default_model)) sel.value = s.default_model;
+}
+
+// 发送测试推理:计时并展示由哪个节点处理(本机 / 远程)。
 async function send() {
   const prompt = $("prompt").value.trim();
   if (!prompt) return;
@@ -172,8 +221,11 @@ async function send() {
       return;
     }
     const data = await resp.json();
-    $("result").innerHTML = '<div class="meta">由 <b>' + esc(data.served_by) +
-      "</b> 处理 · 耗时 " + ms + ' ms</div><pre>' + esc(data.response) + "</pre>";
+    const who = data.local
+      ? '<span class="badge node">本机</span> ' + esc(short(data.served_by))
+      : '<span class="badge public">远程</span> ' + esc(short(data.served_by));
+    $("result").innerHTML = '<div class="meta">由 <span class="served">' + who +
+      "</span> 处理 · 耗时 " + ms + ' ms</div><pre>' + esc(data.response) + "</pre>";
   } catch (e) {
     $("result").innerHTML = '<pre class="err">' + esc(e.message) + "</pre>";
   } finally {

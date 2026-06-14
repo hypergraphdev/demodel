@@ -21,19 +21,30 @@
 
 ## 运行
 
-前提:本机已装 Ollama 并拉好模型(`ollama list` 能看到 `gemma4:12b`)。
+前提:本机最好已装 Ollama 并拉好模型(`ollama list` 能看到 `gemma4:12b`)。没装也能跑——节点会以**纯网关**身份把请求转发给网络里能跑该模型的远程节点(去中心化的核心:本机能否推理不是前提)。
 
 ```bash
 go build -o demodel .
 
 # 启动第一个节点(bootstrap),记下日志里打印的「可接入地址」
-./demodel -http :8080
+./demodel
+# 核心服务 API 在 127.0.0.1:8080,Web 管理后台在 127.0.0.1:8081
 
-# 启动第二个节点,用上一步的地址组网
-./demodel -http :8081 -peer /ip4/127.0.0.1/tcp/<端口>/p2p/<节点ID>
+# 启动第二个节点,用上一步的地址组网(端口要错开)
+./demodel -http :8082 -admin :8083 -peer /ip4/127.0.0.1/tcp/<端口>/p2p/<节点ID>
 ```
 
 > 同一局域网内,理论上 mDNS 会自动发现,无需 `-peer`;若所在网络禁用了多播(如部分 macOS),用 `-peer` 显式指定 bootstrap 节点即可。
+
+## Web 管理后台
+
+浏览器打开 **http://127.0.0.1:8081/**,有三个选项卡:
+
+- **概览**:本节点状态(ID、角色「算力节点/纯网关」、模式、负载、可接入地址)
+- **网络节点**:当前在线邻居及其模型、负载(每 3 秒刷新)
+- **聊天测试**:就地选模型发 prompt,结果标明由「本机/远程」哪个节点算的
+
+后台与核心服务**分两个端口**(`-http` 核心 API / `-admin` 后台),`-admin ""` 可关闭后台只跑核心服务。
 
 ## 调用
 
@@ -42,7 +53,7 @@ go build -o demodel .
 curl -X POST http://localhost:8080/chat \
   -H 'Content-Type: application/json' \
   -d '{"prompt":"用一句话解释什么是P2P网络"}'
-# 返回 {"response":"...", "served_by":"local 或 远程节点ID"}
+# 返回 {"response":"...", "served_by":"处理节点的ID", "local":true/false}
 
 # 查看当前在线邻居
 curl http://localhost:8080/peers
@@ -108,8 +119,9 @@ curl http://localhost:8080/peers
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `-http` | `:8080` | 网关 HTTP 监听地址 |
-| `-ollama` | `http://localhost:11434` | 本地 Ollama API 地址 |
+| `-http` | `127.0.0.1:8080` | 核心服务 API 监听地址(/chat /peers /status)|
+| `-admin` | `127.0.0.1:8081` | Web 管理后台监听地址;设为空串 `-admin ""` 关闭后台 |
+| `-ollama` | `http://localhost:11434` | 本地 Ollama API 地址(连不上则以纯网关模式启动)|
 | `-model` | `gemma4:12b` | 客户端未指定时的默认模型 |
 | `-peer` | (空) | 要主动连接的 bootstrap 节点多地址,逗号分隔 |
 | `-relay` | (空) | 静态中继节点多地址(对称 NAT 兜底),逗号分隔 |
