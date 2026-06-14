@@ -10,6 +10,9 @@ type PeerInfo struct {
 	ID       string    `json:"id"`       // libp2p PeerID
 	Models   []string  `json:"models"`   // 该节点能跑的模型
 	Load     int       `json:"load"`     // 当前正在处理的请求数(越小越空闲)
+	Capacity int       `json:"capacity"` // 最大并发数;空闲度 = capacity-load
+	Hardware string    `json:"hardware"` // 硬件画像,如 "Apple M3 Pro · 48GB"
+	Power    int       `json:"power"`    // 粗略性能权重 0-100,路由平局时择优
 	LastSeen time.Time `json:"-"`        // 本地记录的最后心跳时间,用于剔除掉线节点
 }
 

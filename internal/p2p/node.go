@@ -31,18 +31,22 @@ type Config struct {
 	SwarmKeyPath  string   // 私有网络预共享密钥文件路径;非空即启用私有网络
 	EnableUPnP    bool     // 是否启用 UPnP/NAT-PMP 自动开放端口(默认关,避免偷偷开防火墙)
 	MaxConcurrent int      // 本机最大并发推理数,防 DoS;<=0 时取默认值
+	Hardware      string   // 本机硬件画像(随心跳广播,供后台展示与路由择优)
+	Power         int      // 本机性能权重 0-100(路由平局时优先选更强的机器)
 }
 
 // Node 把 libp2p host、节点发现、心跳广播、在线注册表打包成一个去中心化节点。
 type Node struct {
-	Host    host.Host
-	Reg     *Registry
-	dht     *dht.IpfsDHT
-	topic   *pubsub.Topic
-	models  []string
-	sem     chan struct{} // 并发推理令牌桶,容量即最大并发数
-	private bool          // 是否运行在 PSK 私有网络
-	serving atomic.Bool   // 本机是否对外提供算力;关闭后退化为纯网关(只转发,不本地算)
+	Host     host.Host
+	Reg      *Registry
+	dht      *dht.IpfsDHT
+	topic    *pubsub.Topic
+	models   []string
+	sem      chan struct{} // 并发推理令牌桶,容量即最大并发数
+	private  bool          // 是否运行在 PSK 私有网络
+	hardware string        // 本机硬件画像
+	power    int           // 本机性能权重 0-100
+	serving  atomic.Bool   // 本机是否对外提供算力;关闭后退化为纯网关(只转发,不本地算)
 }
 
 // NewNode 启动一个 libp2p 节点。提供 SwarmKeyPath 时进入"可信小圈子"私有网络模式:
@@ -114,13 +118,15 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 	}
 
 	n := &Node{
-		Host:    h,
-		Reg:     NewRegistry(15 * time.Second),
-		dht:     kad,
-		topic:   topic,
-		models:  cfg.Models,
-		sem:     make(chan struct{}, maxConc),
-		private: private,
+		Host:     h,
+		Reg:      NewRegistry(15 * time.Second),
+		dht:      kad,
+		topic:    topic,
+		models:   cfg.Models,
+		sem:      make(chan struct{}, maxConc),
+		private:  private,
+		hardware: cfg.Hardware,
+		power:    cfg.Power,
 	}
 	n.serving.Store(true) // 默认对外提供算力
 
@@ -239,6 +245,16 @@ func (n *Node) Private() bool {
 	return n.private
 }
 
+// Hardware 返回本机硬件画像。
+func (n *Node) Hardware() string {
+	return n.hardware
+}
+
+// Power 返回本机性能权重。
+func (n *Node) Power() int {
+	return n.power
+}
+
 // listenLoop 持续接收其他节点的心跳,更新在线注册表(忽略自己发的)。
 func (n *Node) listenLoop(ctx context.Context, sub *pubsub.Subscription) {
 	self := n.Host.ID()
@@ -268,10 +284,15 @@ func (n *Node) announceLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			// 用 Models() 而非裸 n.models:关闭算力后这里返回空,
+			// 于是不再向网络宣告本机模型,别人也就不会把请求路由过来。
 			info := PeerInfo{
-				ID:     n.Host.ID().String(),
-				Models: n.models,
-				Load:   int(n.Load()),
+				ID:       n.Host.ID().String(),
+				Models:   n.Models(),
+				Load:     int(n.Load()),
+				Capacity: n.Capacity(),
+				Hardware: n.hardware,
+				Power:    n.power,
 			}
 			data, err := json.Marshal(info)
 			if err != nil {

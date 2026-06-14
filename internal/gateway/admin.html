@@ -112,8 +112,8 @@
     <section>
       <h2>网络节点(每 3 秒刷新)</h2>
       <table>
-        <thead><tr><th>节点 ID</th><th>模型</th><th>负载</th></tr></thead>
-        <tbody id="peers-body"><tr><td colspan="3" class="empty">加载中…</td></tr></tbody>
+        <thead><tr><th>节点 ID</th><th>硬件</th><th>模型</th><th>空闲/容量</th></tr></thead>
+        <tbody id="peers-body"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
       </table>
     </section>
   </div>
@@ -178,10 +178,11 @@ function renderStatus(s) {
       : '<span class="badge gw">纯网关(本机无模型)</span>';
   $("status").innerHTML = [
     kv("节点 ID", '<span style="font-family:ui-monospace,monospace;font-size:12px">' + esc(s.id) + "</span>"),
+    kv("硬件", esc(s.hardware || "未知") + (s.power ? ' <span class="empty">(power ' + s.power + ")</span>" : "")),
     kv("角色", role),
     kv("运行模式", mode),
     kv("默认模型", esc(s.default_model)),
-    kv("负载 / 容量", s.load + " / " + s.capacity),
+    kv("空闲 / 容量", (s.capacity - s.load) + " / " + s.capacity),
     kv("在线邻居", String(s.peer_count)),
     kv("本机模型数", String((s.models || []).length)),
   ].join("");
@@ -225,13 +226,15 @@ async function toggleServing() {
 
 function renderPeers(list) {
   if (!list.length) {
-    $("peers-body").innerHTML = '<tr><td colspan="3" class="empty">暂无其他在线节点</td></tr>';
+    $("peers-body").innerHTML = '<tr><td colspan="4" class="empty">暂无其他在线节点</td></tr>';
     return;
   }
-  $("peers-body").innerHTML = list.map((p) =>
-    "<tr><td class='id'>" + esc(p.id) + "</td><td>" +
-    esc((p.models || []).join(", ")) + "</td><td>" + p.load + "</td></tr>"
-  ).join("");
+  $("peers-body").innerHTML = list.map((p) => {
+    const free = (p.capacity || 0) - (p.load || 0);
+    const hw = p.hardware ? esc(p.hardware) : '<span class="empty">未知</span>';
+    return "<tr><td class='id'>" + esc(p.id) + "</td><td>" + hw + "</td><td>" +
+      esc((p.models || []).join(", ")) + "</td><td>" + free + " / " + (p.capacity || 0) + "</td></tr>";
+  }).join("");
 }
 
 // 模型下拉框 = 本机模型 ∪ 所有邻居模型,这样纯网关也能选到远程能跑的模型来测。

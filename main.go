@@ -21,6 +21,7 @@ import (
 	"demodel/internal/gateway"
 	"demodel/internal/ollama"
 	"demodel/internal/p2p"
+	"demodel/internal/sysinfo"
 )
 
 func main() {
@@ -51,6 +52,9 @@ func main() {
 		log.Printf("本机模型: %v", models)
 	}
 
+	hw := sysinfo.Detect()
+	log.Printf("本机硬件: %s (power=%d)", hw.Label, hw.Power)
+
 	node, err := p2p.NewNode(ctx, p2p.Config{
 		Models:        models,
 		Peers:         splitNonEmpty(*peers),
@@ -58,6 +62,8 @@ func main() {
 		SwarmKeyPath:  *swarmKey,
 		EnableUPnP:    *upnp,
 		MaxConcurrent: *maxConc,
+		Hardware:      hw.Label,
+		Power:         hw.Power,
 	})
 	if err != nil {
 		log.Fatalf("启动 P2P 节点失败: %v", err)

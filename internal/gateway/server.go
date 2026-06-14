@@ -6,7 +6,6 @@ import (
 	"embed"
 	"encoding/json"
 	"log"
-	"math"
 	"net/http"
 	"time"
 
@@ -116,28 +115,40 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, chatResponse{Response: text, ServedBy: servedBy, Local: local})
 }
 
-// route 选择由谁处理这次请求:在"能跑该模型"的节点里选负载最低的。
-// 自己也是候选之一;严格小于才换人,所以同等负载下优先本地(省一次网络转发)。
+// route 选择由谁处理这次请求(能力感知,本地优先):
+//  1. 本机能跑该模型且还有空闲槽位 → 本机直接算,省一次网络转发,延迟最低(适合"常驻秒回")。
+//  2. 否则(本机没装该模型 / 已满 / 关了算力)→ 在能跑该模型的远程节点里,
+//     选空闲度最高的(空闲度 = capacity-load);空闲度相同则选性能更强的(power 高)。
+//  3. 远程也都满了但本机能跑(只是满)→ 回落本机,让它返回"繁忙"(比"无节点"更准确)。
+//
+// 这样:小模型本机秒回;本机装不下的大模型自动转给大内存机器;本机被打满时溢出到最空闲的强机(如 4090)。
+// 返回 target 为空且 local=false 表示全网都没有能跑该模型的节点。
 func (s *Server) route(model string) (target peer.ID, local bool) {
-	bestLoad := math.MaxInt
-	if hasModel(s.node.Models(), model) {
-		bestLoad = int(s.node.Load())
-		local = true
+	localCanServe := hasModel(s.node.Models(), model)
+	if localCanServe && s.node.Capacity()-int(s.node.Load()) > 0 {
+		return target, true // 本机有空闲,直接本地算
 	}
 
+	bestFree, bestPower := 0, -1
 	for _, p := range s.node.Reg.Alive(time.Now()) {
-		if !hasModel(p.Models, model) || p.Load >= bestLoad {
+		if !hasModel(p.Models, model) {
+			continue
+		}
+		free := p.Capacity - p.Load
+		if free <= 0 || free < bestFree || (free == bestFree && p.Power <= bestPower) {
 			continue
 		}
 		id, err := peer.Decode(p.ID)
 		if err != nil {
 			continue
 		}
-		bestLoad = p.Load
+		bestFree, bestPower = free, p.Power
 		target = id
-		local = false
 	}
-	return target, local
+	if target != "" {
+		return target, false
+	}
+	return target, localCanServe // 无空闲远程:本机能跑就回落本机(返回繁忙),否则无节点
 }
 
 func (s *Server) handlePeers(w http.ResponseWriter, _ *http.Request) {
@@ -149,6 +160,8 @@ type statusResponse struct {
 	ID           string   `json:"id"`            // 本节点 PeerID
 	Private      bool     `json:"private"`       // 是否私有网络模式
 	Serving      bool     `json:"serving"`       // 本机是否对外提供算力
+	Hardware     string   `json:"hardware"`      // 本机硬件画像
+	Power        int      `json:"power"`         // 本机性能权重
 	DefaultModel string   `json:"default_model"` // 不指定模型时的默认值
 	Models       []string `json:"models"`        // 本机当前对外可用的模型(关闭算力后为空)
 	Load         int64    `json:"load"`          // 当前并发推理数
@@ -162,6 +175,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		ID:           s.node.Host.ID().String(),
 		Private:      s.node.Private(),
 		Serving:      s.node.Serving(),
+		Hardware:     s.node.Hardware(),
+		Power:        s.node.Power(),
 		DefaultModel: s.defaultModel,
 		Models:       s.node.Models(),
 		Load:         s.node.Load(),

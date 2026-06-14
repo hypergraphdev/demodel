@@ -44,8 +44,9 @@ go vet ./...                 # 静态检查
 |------|------|
 | `main.go` | 解析 flag,装配 ollama/node/gateway,处理退出信号 |
 | `internal/ollama/client.go` | 调本机 Ollama API(`Generate` / `Models`) |
-| `internal/gateway/server.go` | 核心 API(`StartAPI`)与后台(`StartAdmin`)两个 HTTP 服务 + 路由决策(`route()`)|
+| `internal/gateway/server.go` | 核心 API(`StartAPI`)与后台(`StartAdmin`)两个 HTTP 服务 + 能力感知路由(`route()`)|
 | `internal/gateway/admin.html` | 内嵌(`go:embed`)的后台单页:概览 / 网络节点 / 聊天测试 三选项卡 |
+| `internal/sysinfo/sysinfo.go` | best-effort 探测本机硬件画像(设备/内存/GPU)与性能权重,随心跳广播 |
 | `internal/p2p/node.go` | libp2p host 创建、NAT 选项、DHT、心跳广播、并发令牌 |
 | `internal/p2p/discovery.go` | DHT 接入与 rendezvous 节点发现 |
 | `internal/p2p/inference.go` | 节点间推理转发协议(handler + 调用方) |
@@ -56,6 +57,7 @@ go vet ./...                 # 静态检查
 
 - **代码注释一律中文**,保持简洁;函数小、职责单一,避免过度设计。
 - **负载/限流用信号量**:`Node.sem`(带缓冲 channel)。`TryAcquire()/Release()` 配对使用;`Load()` = `len(sem)`。新增需要占用算力的入口都要走 `TryAcquire`。
+- **能力感知路由(本地优先)**:`route()` 先选本机(有模型且有空闲槽位),否则在能跑该模型的远程里选**空闲度(capacity-load)最高**的,平局比 `power`。`-max-concurrent` 因此一身二职——既是限流,也代表机器算力档次(越强设越大,路由会自然多分给它)。`power` 仅平局时择优,是粗略启发值,别当精确性能。
 - **`LocalGenerator` 接口**解耦 p2p 与 ollama —— p2p 不直接依赖 ollama 包。
 - **Config 结构体**传参,避免 `NewNode` 参数膨胀。
 - **本机 Ollama 可选(去中心化核心)**:连不上不退出,以"纯网关"模式启动(空模型列表),`/chat` 自动转发给网络里能跑该模型的远程节点;全网都没有则返回 503。本机能否推理不是前提。
