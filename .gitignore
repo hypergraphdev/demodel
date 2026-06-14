@@ -1,0 +1,11 @@
+# 编译产物
+/demodel
+*.exe
+
+# 私有网络密钥(绝不入库!)
+swarm.key
+*.key
+
+# 系统/编辑器
+.DS_Store
+*.log
