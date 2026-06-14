@@ -85,8 +85,9 @@ func main() {
 	}()
 	if *adminAddr != "" {
 		go func() {
+			// 后台 UI 是辅助功能:它起不来(如端口被占)只记日志,绝不能拖垮核心节点联网。
 			if err := srv.StartAdmin(*adminAddr); err != nil {
-				log.Fatalf("管理后台退出: %v", err)
+				log.Printf("[警告] 管理后台启动失败(不影响节点联网与推理): %v", err)
 			}
 		}()
 	}
