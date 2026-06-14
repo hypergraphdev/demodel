@@ -65,16 +65,18 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 		req.Model = s.defaultModel
 	}
 
-	c, code, err := s.complete(r.Context(), req.Model, flattenMessages(req.Messages))
-	if err != nil {
-		oaiError(w, code, err.Error())
+	id := "chatcmpl-" + ledger.NewNonce()
+	created := time.Now().Unix()
+	prompt := flattenMessages(req.Messages)
+
+	if req.Stream {
+		s.streamOpenAI(w, r, id, created, req.Model, prompt)
 		return
 	}
 
-	id := "chatcmpl-" + ledger.NewNonce()
-	created := time.Now().Unix()
-	if req.Stream {
-		s.streamOpenAI(w, id, created, req.Model, c.text)
+	c, code, err := s.complete(r.Context(), req.Model, prompt)
+	if err != nil {
+		oaiError(w, code, err.Error())
 		return
 	}
 	writeJSON(w, oaiChatResponse{
@@ -110,19 +112,23 @@ type oaiChunk struct {
 	Choices []oaiChunkChoice `json:"choices"`
 }
 
-func (s *Server) streamOpenAI(w http.ResponseWriter, id string, created int64, model, text string) {
+// streamOpenAI 真流式:边推理边把每个 token 以 SSE chunk 发出。
+// 推理前置错误(路由/积分/限流)发生在任何 chunk 之前,此时仍能返回标准 JSON 错误。
+func (s *Server) streamOpenAI(w http.ResponseWriter, r *http.Request, id string, created int64, model, prompt string) {
 	flusher, ok := w.(http.Flusher)
-	if !ok { // 不支持流式则退回普通 JSON
-		writeJSON(w, oaiChatResponse{
-			ID: id, Object: "chat.completion", Created: created, Model: model,
-			Choices: []oaiChoice{{Index: 0, Message: oaiMessage{Role: "assistant", Content: text}, FinishReason: "stop"}},
-		})
+	if !ok { // 不支持流式:退回非流式
+		c, code, err := s.complete(r.Context(), model, prompt)
+		if err != nil {
+			oaiError(w, code, err.Error())
+			return
+		}
+		writeJSON(w, oaiChatResponse{ID: id, Object: "chat.completion", Created: created, Model: model,
+			Choices: []oaiChoice{{Index: 0, Message: oaiMessage{Role: "assistant", Content: c.text}, FinishReason: "stop"}},
+			Usage:   oaiUsage{CompletionTokens: c.tokens, TotalTokens: c.tokens}})
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
 
+	started := false
 	send := func(delta oaiDelta, finish *string) {
 		chunk := oaiChunk{ID: id, Object: "chat.completion.chunk", Created: created, Model: model,
 			Choices: []oaiChunkChoice{{Index: 0, Delta: delta, FinishReason: finish}}}
@@ -130,8 +136,33 @@ func (s *Server) streamOpenAI(w http.ResponseWriter, id string, created int64, m
 		fmt.Fprintf(w, "data: %s\n\n", b)
 		flusher.Flush()
 	}
-	send(oaiDelta{Role: "assistant"}, nil)
-	send(oaiDelta{Content: text}, nil)
+	onDelta := func(text string) {
+		if !started { // 首段到达才落 SSE 头与角色块
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Connection", "keep-alive")
+			started = true
+			send(oaiDelta{Role: "assistant"}, nil)
+		}
+		send(oaiDelta{Content: text}, nil)
+	}
+
+	_, code, err := s.completeStream(r.Context(), model, prompt, onDelta)
+	if err != nil {
+		if !started { // 还没开始流,可正常返回 JSON 错误
+			oaiError(w, code, err.Error())
+			return
+		}
+		// 已在流中途出错:补一个结束块收尾。
+		stop := "stop"
+		send(oaiDelta{}, &stop)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+		return
+	}
+	if !started { // 空输出也要给客户端一个完整序列
+		send(oaiDelta{Role: "assistant"}, nil)
+	}
 	stop := "stop"
 	send(oaiDelta{}, &stop)
 	fmt.Fprint(w, "data: [DONE]\n\n")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"demodel/internal/ledger"
 
@@ -13,65 +14,65 @@ import (
 	"github.com/libp2p/go-libp2p/core/protocol"
 )
 
-// InferenceProtocol 是节点之间转发推理请求用的自定义协议 ID。
-const InferenceProtocol protocol.ID = "/demodel/inference/1.0.0"
+// InferenceProtocol 是节点之间转发推理请求用的协议 ID。
+// v2:响应改为流式帧(逐 token 透传);与 v1 不兼容,需全网一起升级。
+const InferenceProtocol protocol.ID = "/demodel/inference/2.0.0"
 
-// InferReq / InferResp 是节点间转发推理时在 stream 上传输的消息。
+// InferReq 是发起方在 stream 上先写入的请求。
 type InferReq struct {
 	Model  string                `json:"model"`
 	Prompt string                `json:"prompt"`
 	Auth   *ledger.Authorization `json:"auth,omitempty"` // 启用积分时携带:消费者签名的支付授权
 }
 
-type InferResp struct {
-	Response string          `json:"response"`
-	Error    string          `json:"error,omitempty"`
-	Receipt  *ledger.Receipt `json:"receipt,omitempty"` // 启用积分时返回:提供者签名的结算回执
+// inferFrame 是提供者流式返回的一帧:增量文本,或最后一帧(done + 回执),或错误。
+type inferFrame struct {
+	Delta   string          `json:"delta,omitempty"`
+	Done    bool            `json:"done,omitempty"`
+	Error   string          `json:"error,omitempty"`
+	Receipt *ledger.Receipt `json:"receipt,omitempty"`
 }
 
-// LocalGenerator 抽象"本地出推理结果"的能力,解耦 p2p 与 ollama。
-// 返回文本与输出 token 数(计量用)。实现方为 ollama.Client。
+// LocalGenerator 抽象"本地流式出推理结果"的能力,解耦 p2p 与 ollama。
+// 每段文本回调 onChunk,返回输出 token 数。实现方为 ollama.Client。
 type LocalGenerator interface {
-	Generate(ctx context.Context, model, prompt string) (string, int, error)
+	GenerateStream(ctx context.Context, model, prompt string, onChunk func(string)) (int, error)
 }
 
-// RegisterInferenceHandler 让本节点能响应其他节点转发来的推理请求:
-// 收到 stream → 解析请求 → 调本地模型 → (启用积分时)签发结算回执 → 写回结果。
+// RegisterInferenceHandler 让本节点能响应转发来的推理请求:
+// 解析请求 → 边算边把 token 以帧流式写回 → 最后一帧附结算回执(启用积分时)。
 func (n *Node) RegisterInferenceHandler(gen LocalGenerator) {
 	n.Host.SetStreamHandler(InferenceProtocol, func(s network.Stream) {
 		defer s.Close()
+		enc := json.NewEncoder(s)
 
 		var req InferReq
 		if err := json.NewDecoder(s).Decode(&req); err != nil {
-			writeResp(s, InferResp{Error: "解析请求失败: " + err.Error()})
+			_ = enc.Encode(inferFrame{Error: "解析请求失败: " + err.Error()})
 			return
 		}
-
-		// 本机已关闭算力:不替别人算。
 		if !n.Serving() {
-			writeResp(s, InferResp{Error: "该节点已关闭算力"})
+			_ = enc.Encode(inferFrame{Error: "该节点已关闭算力"})
 			return
 		}
-
-		// 启用积分时,校验这张授权确实是开给本机的。
 		if n.CreditsOn() && req.Auth != nil && req.Auth.Provider != n.ID() {
-			writeResp(s, InferResp{Error: "授权对象与本节点不符"})
+			_ = enc.Encode(inferFrame{Error: "授权对象与本节点不符"})
+			return
+		}
+		if !n.TryAcquire() {
+			_ = enc.Encode(inferFrame{Error: "节点繁忙,已达最大并发"})
 			return
 		}
 
-		// 限流:已达最大并发则拒绝。
-		if !n.TryAcquire() {
-			writeResp(s, InferResp{Error: "节点繁忙,已达最大并发"})
-			return
-		}
-		text, tokens, err := gen.Generate(context.Background(), req.Model, req.Prompt)
+		tokens, err := gen.GenerateStream(context.Background(), req.Model, req.Prompt, func(delta string) {
+			_ = enc.Encode(inferFrame{Delta: delta})
+		})
 		n.Release()
 		if err != nil {
-			writeResp(s, InferResp{Error: err.Error()})
+			_ = enc.Encode(inferFrame{Error: err.Error()})
 			return
 		}
-
-		writeResp(s, InferResp{Response: text, Receipt: n.issueReceipt(req, tokens)})
+		_ = enc.Encode(inferFrame{Done: true, Receipt: n.issueReceipt(req, tokens)})
 	})
 }
 
@@ -95,28 +96,35 @@ func (n *Node) issueReceipt(req InferReq, tokens int) *ledger.Receipt {
 	return &r
 }
 
-// RequestRemote 把一次推理请求转发给指定的远程节点,返回结果与(可能的)结算回执。
-func RequestRemote(ctx context.Context, h host.Host, target peer.ID, req InferReq) (string, *ledger.Receipt, error) {
+// RequestRemoteStream 把推理请求转发给远程节点,边收边回调 onDelta;结束返回结算回执。
+func RequestRemoteStream(ctx context.Context, h host.Host, target peer.ID, req InferReq, onDelta func(string)) (*ledger.Receipt, error) {
 	s, err := h.NewStream(ctx, target, InferenceProtocol)
 	if err != nil {
-		return "", nil, fmt.Errorf("连接远程节点失败: %w", err)
+		return nil, fmt.Errorf("连接远程节点失败: %w", err)
 	}
 	defer s.Close()
 
 	if err := json.NewEncoder(s).Encode(req); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 
-	var resp InferResp
-	if err := json.NewDecoder(s).Decode(&resp); err != nil {
-		return "", nil, err
+	dec := json.NewDecoder(s)
+	for {
+		var f inferFrame
+		if err := dec.Decode(&f); err != nil {
+			if err == io.EOF {
+				return nil, fmt.Errorf("远程流意外结束")
+			}
+			return nil, err
+		}
+		if f.Error != "" {
+			return nil, fmt.Errorf("远程节点报错: %s", f.Error)
+		}
+		if f.Delta != "" && onDelta != nil {
+			onDelta(f.Delta)
+		}
+		if f.Done {
+			return f.Receipt, nil
+		}
 	}
-	if resp.Error != "" {
-		return "", nil, fmt.Errorf("远程节点报错: %s", resp.Error)
-	}
-	return resp.Response, resp.Receipt, nil
-}
-
-func writeResp(s network.Stream, resp InferResp) {
-	_ = json.NewEncoder(s).Encode(resp)
 }

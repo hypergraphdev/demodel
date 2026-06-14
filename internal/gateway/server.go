@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"demodel/internal/ledger"
@@ -125,24 +126,41 @@ type completion struct {
 	tokens   int
 }
 
-// complete 路由并执行一次推理(本地优先 / 否则转发),内含积分流程。
-// 返回结果、出错时应使用的 HTTP 状态码、错误。被 /chat 与 /v1/chat/completions 复用。
+// streamResult 是一次流式推理结束后的元信息(文本已通过回调逐段送出)。
+type streamResult struct {
+	servedBy string
+	local    bool
+	tokens   int
+}
+
+// complete 非流式:在 completeStream 基础上把分段文本拼起来。被 /chat 与非流式 /v1 复用。
 func (s *Server) complete(ctx context.Context, model, prompt string) (completion, int, error) {
+	var sb strings.Builder
+	res, code, err := s.completeStream(ctx, model, prompt, func(d string) { sb.WriteString(d) })
+	if err != nil {
+		return completion{}, code, err
+	}
+	return completion{text: sb.String(), servedBy: res.servedBy, local: res.local, tokens: res.tokens}, http.StatusOK, nil
+}
+
+// completeStream 路由并流式执行一次推理(本地优先 / 否则转发),每段文本回调 onDelta。
+// 路由/积分/限流等前置错误在任何 delta 之前返回(调用方可据此安全地决定是否已开始 SSE)。
+func (s *Server) completeStream(ctx context.Context, model, prompt string, onDelta func(string)) (streamResult, int, error) {
 	target, local := s.route(model)
 	if !local && target == "" {
-		return completion{}, http.StatusServiceUnavailable, fmt.Errorf("网络中暂无能跑该模型的节点: %s", model)
+		return streamResult{}, http.StatusServiceUnavailable, fmt.Errorf("网络中暂无能跑该模型的节点: %s", model)
 	}
 
 	if local {
 		if !s.node.TryAcquire() {
-			return completion{}, http.StatusServiceUnavailable, fmt.Errorf("本节点繁忙,已达最大并发,请稍后重试")
+			return streamResult{}, http.StatusServiceUnavailable, fmt.Errorf("本节点繁忙,已达最大并发,请稍后重试")
 		}
-		text, tokens, err := s.ollama.Generate(ctx, model, prompt) // 本地自算不计费
+		tokens, err := s.ollama.GenerateStream(ctx, model, prompt, onDelta) // 本地自算不计费
 		s.node.Release()
 		if err != nil {
-			return completion{}, http.StatusBadGateway, err
+			return streamResult{}, http.StatusBadGateway, err
 		}
-		return completion{text: text, servedBy: s.node.ID(), local: true, tokens: tokens}, http.StatusOK, nil
+		return streamResult{servedBy: s.node.ID(), local: true, tokens: tokens}, http.StatusOK, nil
 	}
 
 	servedBy := target.String()
@@ -152,17 +170,17 @@ func (s *Server) complete(ctx context.Context, model, prompt string) (completion
 		cost := s.node.Cost(model)
 		selfID := s.node.ID()
 		if !s.node.Ledger().CanSpend(selfID, cost) {
-			return completion{}, http.StatusPaymentRequired, fmt.Errorf("积分不足:本次需 %d,余额 %d", cost, s.node.Ledger().Balance(selfID))
+			return streamResult{}, http.StatusPaymentRequired, fmt.Errorf("积分不足:本次需 %d,余额 %d", cost, s.node.Ledger().Balance(selfID))
 		}
 		a := &ledger.Authorization{Consumer: selfID, Provider: servedBy, Model: model, MaxCost: cost, Nonce: ledger.NewNonce()}
 		if err := a.Sign(s.node.Priv()); err != nil {
-			return completion{}, http.StatusInternalServerError, fmt.Errorf("签名授权失败: %w", err)
+			return streamResult{}, http.StatusInternalServerError, fmt.Errorf("签名授权失败: %w", err)
 		}
 		auth = a
 	}
-	text, rcpt, err := p2p.RequestRemote(ctx, s.node.Host, target, p2p.InferReq{Model: model, Prompt: prompt, Auth: auth})
+	rcpt, err := p2p.RequestRemoteStream(ctx, s.node.Host, target, p2p.InferReq{Model: model, Prompt: prompt, Auth: auth}, onDelta)
 	if err != nil {
-		return completion{}, http.StatusBadGateway, err
+		return streamResult{}, http.StatusBadGateway, err
 	}
 	tokens := 0
 	if rcpt != nil { // 入账消费记录并广播(本机扣分、对方加分)
@@ -170,7 +188,7 @@ func (s *Server) complete(ctx context.Context, model, prompt string) (completion
 		s.node.BroadcastReceipt(*rcpt)
 		tokens = rcpt.Tokens
 	}
-	return completion{text: text, servedBy: servedBy, local: false, tokens: tokens}, http.StatusOK, nil
+	return streamResult{servedBy: servedBy, local: false, tokens: tokens}, http.StatusOK, nil
 }
 
 // route 选择由谁处理这次请求(能力感知,本地优先):

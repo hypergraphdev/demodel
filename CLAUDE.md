@@ -23,7 +23,7 @@ go vet ./...                 # 静态检查
 调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,本机状态:`GET /status`,开关本机算力:`POST /serving {"enabled":false}`(关闭后退化为纯网关,/chat 强制转发远程)。以上接口 API 与后台两个端口都提供。
 浏览器打开后台地址(默认 http://127.0.0.1:8081/)即 **Web 管理后台**:概览 / 网络节点 / 聊天测试 三个选项卡。
 `/chat` 返回 `served_by`(处理节点的 PeerID)与 `local`(是否本机),后台据此标明结果来自哪个节点。
-**OpenAI 兼容**:`POST /v1/chat/completions`(支持 `stream`)、`GET /v1/models`,鉴权用 `Authorization: Bearer <api-key>`,现成客户端可直接接入。两个入口共用 `complete()`(路由+计费),`/v1` 把多轮 messages 拍平成 prompt 再走底层。
+**OpenAI 兼容**:`POST /v1/chat/completions`(`stream:true` 为**真流式**,逐 token 经 p2p 流式帧透传后以 SSE 发出)、`GET /v1/models`,鉴权用 `Authorization: Bearer <api-key>`,现成客户端可直接接入。核心是 `completeStream()`(路由+计费+流式),`complete()` 在其上累加文本;`/v1` 把多轮 messages 拍平成 prompt 再走底层。
 
 > ⚠️ 没有单元测试。验证靠手动跑节点 + curl。改完务必 `go build` + `go vet`,并实跑一遍 `/chat`。
 > 服务由用户自行启动,通常不需要你来起服务。
@@ -44,14 +44,14 @@ go vet ./...                 # 静态检查
 | 文件 | 职责 |
 |------|------|
 | `main.go` | 解析 flag,装配 ollama/node/gateway,处理退出信号 |
-| `internal/ollama/client.go` | 调本机 Ollama API(`Generate` / `Models`) |
+| `internal/ollama/client.go` | 调本机 Ollama API(`GenerateStream` 流式 / `Generate` / `Models`) |
 | `internal/gateway/server.go` | 核心 API(`StartAPI`)与后台(`StartAdmin`)两个 HTTP 服务 + 能力感知路由(`route()`)+ 推理核心 `complete()` |
 | `internal/gateway/openai.go` | OpenAI 兼容接口 `/v1/chat/completions`(含 SSE 流式)与 `/v1/models` |
 | `internal/gateway/admin.html` | 内嵌(`go:embed`)的后台单页:概览 / 网络节点 / 聊天测试 三选项卡 |
 | `internal/sysinfo/sysinfo.go` | best-effort 探测本机硬件画像(设备/内存/GPU)与性能权重,随心跳广播 |
 | `internal/p2p/node.go` | libp2p host 创建、NAT 选项、DHT、心跳广播、并发令牌 |
 | `internal/p2p/discovery.go` | DHT 接入与 rendezvous 节点发现 |
-| `internal/p2p/inference.go` | 节点间推理转发协议(handler + 调用方) |
+| `internal/p2p/inference.go` | 节点间推理转发协议(**流式帧 v2**:逐 token 透传 + 结束帧带回执) |
 | `internal/p2p/registry.go` | 线程安全的在线节点表(TTL 剔除掉线节点) |
 | `internal/p2p/psk.go` | 私有网络预共享密钥的加载/生成 |
 | `internal/p2p/identity.go` | 持久身份私钥的加载/生成(PeerID 跨重启不变) |
@@ -80,6 +80,7 @@ go vet ./...                 # 静态检查
 5. **`swarm.key` / `node.key` 绝不入库**:`*.key` 已在 `.gitignore`。`node.key` 是持久身份私钥(等同节点身份证),任何含密钥的改动都要先确认不会被提交。
 6. **暴露公网必设 `-api-key`**:默认绑 `127.0.0.1` 无需鉴权;一旦 `-http`/`-admin` 绑到非本机地址,没有 api-key 等于裸奔(main 里有警告)。后台首页 `/` 不鉴权(只是外壳),数据接口才鉴权。
 7. **远程访问靠中继**:公网 VPS 加 `-relay-server` 当中继,家里机器/笔记本用 `-relay` 接入,突破 NAT。配 `-identity` 持久身份让地址稳定。
+8. **转发协议是 v2(流式)**:`InferenceProtocol = /demodel/inference/2.0.0`,响应为流式帧。**与 v1 不兼容,全网需一起升级**(v2 连 v1 会 NewStream 失败,自动跳过该节点,不崩)。
 
 ## 远程仓库
 
