@@ -18,7 +18,8 @@ go vet ./...                 # 静态检查
 ./demodel -h                 # 查看全部参数
 ```
 
-调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`。
+调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,本机状态:`GET /status`。
+浏览器打开网关根地址(默认 http://127.0.0.1:8080/)即为 **Web 管理后台**:看节点连接情况、就地测试模型。
 
 > ⚠️ 没有单元测试。验证靠手动跑节点 + curl。改完务必 `go build` + `go vet`,并实跑一遍 `/chat`。
 > 服务由用户自行启动,通常不需要你来起服务。
@@ -40,7 +41,8 @@ go vet ./...                 # 静态检查
 |------|------|
 | `main.go` | 解析 flag,装配 ollama/node/gateway,处理退出信号 |
 | `internal/ollama/client.go` | 调本机 Ollama API(`Generate` / `Models`) |
-| `internal/gateway/server.go` | HTTP 入口 + 路由决策(`route()` 选节点) |
+| `internal/gateway/server.go` | HTTP 入口 + 路由决策(`route()` 选节点)+ `/status` 接口 |
+| `internal/gateway/admin.html` | 内嵌(`go:embed`)的 Web 管理后台单页:节点状态 / 邻居表 / 就地测试 |
 | `internal/p2p/node.go` | libp2p host 创建、NAT 选项、DHT、心跳广播、并发令牌 |
 | `internal/p2p/discovery.go` | DHT 接入与 rendezvous 节点发现 |
 | `internal/p2p/inference.go` | 节点间推理转发协议(handler + 调用方) |

@@ -3,6 +3,7 @@
 package gateway
 
 import (
+	"embed"
 	"encoding/json"
 	"log"
 	"math"
@@ -14,6 +15,11 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 )
+
+// adminPage 内嵌 Web 管理后台页面,随二进制一起编译,无需额外静态文件。
+//
+//go:embed admin.html
+var adminPage embed.FS
 
 // Server 把 P2P 节点和本地 Ollama 组合成一个对外服务。
 type Server struct {
@@ -32,7 +38,10 @@ func (s *Server) Start(addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/chat", s.handleChat)
 	mux.HandleFunc("/peers", s.handlePeers)
+	mux.HandleFunc("/status", s.handleStatus)
+	mux.HandleFunc("/", s.handleAdmin)
 	log.Printf("网关已启动: http://%s/chat", addr)
+	log.Printf("管理后台: http://%s/", addr)
 	return http.ListenAndServe(addr, mux)
 }
 
@@ -114,6 +123,46 @@ func (s *Server) route(model string) (target peer.ID, local bool) {
 
 func (s *Server) handlePeers(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, s.node.Reg.Alive(time.Now()))
+}
+
+// statusResponse 是后台首页展示的"本机状态"快照。
+type statusResponse struct {
+	ID           string   `json:"id"`            // 本节点 PeerID
+	Private      bool     `json:"private"`       // 是否私有网络模式
+	DefaultModel string   `json:"default_model"` // 不指定模型时的默认值
+	Models       []string `json:"models"`        // 本机能跑的模型
+	Load         int64    `json:"load"`          // 当前并发推理数
+	Capacity     int      `json:"capacity"`      // 最大并发数
+	PeerCount    int      `json:"peer_count"`    // 在线邻居数
+	Addrs        []string `json:"addrs"`         // 可接入多地址
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, statusResponse{
+		ID:           s.node.Host.ID().String(),
+		Private:      s.node.Private(),
+		DefaultModel: s.defaultModel,
+		Models:       s.node.Models(),
+		Load:         s.node.Load(),
+		Capacity:     s.node.Capacity(),
+		PeerCount:    len(s.node.Reg.Alive(time.Now())),
+		Addrs:        s.node.FullAddrs(),
+	})
+}
+
+// handleAdmin 提供内嵌的 Web 管理后台页面(仅根路径,其余路径返回 404)。
+func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := adminPage.ReadFile("admin.html")
+	if err != nil {
+		http.Error(w, "后台页面加载失败", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(data)
 }
 
 func hasModel(models []string, want string) bool {

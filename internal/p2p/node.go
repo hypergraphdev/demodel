@@ -212,6 +212,16 @@ func (n *Node) Load() int64 {
 	return int64(len(n.sem))
 }
 
+// Capacity 返回本机最大并发推理数(令牌桶容量),供后台展示空闲度。
+func (n *Node) Capacity() int {
+	return cap(n.sem)
+}
+
+// Private 返回是否运行在 PSK 私有网络模式,供后台展示运行模式。
+func (n *Node) Private() bool {
+	return n.private
+}
+
 // listenLoop 持续接收其他节点的心跳,更新在线注册表(忽略自己发的)。
 func (n *Node) listenLoop(ctx context.Context, sub *pubsub.Subscription) {
 	self := n.Host.ID()

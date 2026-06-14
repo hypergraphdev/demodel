@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>demodel 管理后台</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #1a1d24; --border: #2a2f3a;
+    --text: #e6e9ef; --muted: #8b93a3; --accent: #4f9cf9;
+    --ok: #3fb950; --busy: #d29922; --err: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    padding: 16px 24px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 12px;
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
+  header .dot.on { background: var(--ok); }
+  main { max-width: 980px; margin: 0 auto; padding: 24px; }
+  section { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
+  section h2 { margin: 0 0 16px; font-size: 15px; color: var(--muted); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .kv { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+  .kv .k { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  .kv .v { font-size: 16px; word-break: break-all; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; }
+  .badge.private { background: rgba(79,156,249,.15); color: var(--accent); }
+  .badge.public { background: rgba(139,147,163,.15); color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { color: var(--muted); font-weight: 600; }
+  td.id { font-family: ui-monospace, monospace; color: var(--accent); }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .addrs { list-style: none; padding: 0; margin: 0; }
+  .addrs li { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); padding: 3px 0; word-break: break-all; }
+  label { display: block; color: var(--muted); font-size: 12px; margin: 12px 0 6px; }
+  select, textarea {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px; font: inherit;
+  }
+  textarea { min-height: 90px; resize: vertical; }
+  button {
+    margin-top: 12px; background: var(--accent); color: #fff; border: 0;
+    border-radius: 8px; padding: 10px 20px; font: inherit; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .result { margin-top: 16px; }
+  .result .meta { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  pre {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    padding: 14px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 360px; overflow: auto;
+  }
+  pre.err { border-color: var(--err); color: var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <span id="conn" class="dot"></span>
+  <h1>demodel 管理后台</h1>
+</header>
+<main>
+  <section>
+    <h2>本节点状态</h2>
+    <div id="status" class="grid"><div class="empty">加载中…</div></div>
+    <label>可接入地址(分享给别人用于 -peer 引种)</label>
+    <ul id="addrs" class="addrs"></ul>
+  </section>
+
+  <section>
+    <h2>网络节点(每 3 秒刷新)</h2>
+    <table>
+      <thead><tr><th>节点 ID</th><th>模型</th><th>负载</th></tr></thead>
+      <tbody id="peers"><tr><td colspan="3" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>就地测试推理</h2>
+    <label>模型</label>
+    <select id="model"></select>
+    <label>提示词(Prompt)</label>
+    <textarea id="prompt" placeholder="输入一句话测试一下…"></textarea>
+    <button id="send">发送</button>
+    <div id="result" class="result"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+// 拉取本机状态 + 邻居,刷新页面。任一失败则把连接指示灯标红。
+async function refresh() {
+  try {
+    const [st, peers] = await Promise.all([
+      fetch("/status").then((r) => r.json()),
+      fetch("/peers").then((r) => r.json()),
+    ]);
+    renderStatus(st);
+    renderPeers(peers || []);
+    $("conn").classList.add("on");
+  } catch (e) {
+    $("conn").classList.remove("on");
+  }
+}
+
+function renderStatus(s) {
+  const mode = s.private
+    ? '<span class="badge private">私有网络</span>'
+    : '<span class="badge public">公网</span>';
+  $("status").innerHTML = [
+    kv("节点 ID", '<span style="font-family:ui-monospace,monospace;font-size:12px">' + esc(s.id) + "</span>"),
+    kv("运行模式", mode),
+    kv("默认模型", esc(s.default_model)),
+    kv("负载 / 容量", s.load + " / " + s.capacity),
+    kv("在线邻居", String(s.peer_count)),
+    kv("本机模型数", String((s.models || []).length)),
+  ].join("");
+  $("addrs").innerHTML = (s.addrs || []).map((a) => "<li>" + esc(a) + "</li>").join("") ||
+    '<li class="empty">暂无(可能尚未监听到地址)</li>';
+
+  // 模型下拉框:保留用户当前选择,默认选中 default_model。
+  const sel = $("model");
+  const prev = sel.value;
+  const models = s.models || [];
+  sel.innerHTML = models.map((m) => "<option>" + esc(m) + "</option>").join("");
+  if (models.includes(prev)) sel.value = prev;
+  else if (models.includes(s.default_model)) sel.value = s.default_model;
+}
+
+function kv(k, v) {
+  return '<div class="kv"><div class="k">' + k + '</div><div class="v">' + v + "</div></div>";
+}
+
+function renderPeers(list) {
+  if (!list.length) {
+    $("peers").innerHTML = '<tr><td colspan="3" class="empty">暂无其他在线节点</td></tr>';
+    return;
+  }
+  $("peers").innerHTML = list.map((p) =>
+    "<tr><td class='id'>" + esc(p.id) + "</td><td>" +
+    esc((p.models || []).join(", ")) + "</td><td>" + p.load + "</td></tr>"
+  ).join("");
+}
+
+// 发送测试推理:计时并展示 served_by(谁算的)。
+async function send() {
+  const prompt = $("prompt").value.trim();
+  if (!prompt) return;
+  const model = $("model").value;
+  const btn = $("send");
+  btn.disabled = true;
+  $("result").innerHTML = '<div class="meta">推理中…</div>';
+  const t0 = performance.now();
+  try {
+    const resp = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, prompt }),
+    });
+    const ms = Math.round(performance.now() - t0);
+    if (!resp.ok) {
+      const text = await resp.text();
+      $("result").innerHTML = '<div class="meta">耗时 ' + ms + ' ms · HTTP ' + resp.status +
+        '</div><pre class="err">' + esc(text) + "</pre>";
+      return;
+    }
+    const data = await resp.json();
+    $("result").innerHTML = '<div class="meta">由 <b>' + esc(data.served_by) +
+      "</b> 处理 · 耗时 " + ms + ' ms</div><pre>' + esc(data.response) + "</pre>";
+  } catch (e) {
+    $("result").innerHTML = '<pre class="err">' + esc(e.message) + "</pre>";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("send").addEventListener("click", send);
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
