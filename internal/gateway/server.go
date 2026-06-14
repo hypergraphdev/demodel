@@ -32,7 +32,7 @@ func (s *Server) Start(addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/chat", s.handleChat)
 	mux.HandleFunc("/peers", s.handlePeers)
-	log.Printf("网关已启动: http://localhost%s/chat", addr)
+	log.Printf("网关已启动: http://%s/chat", addr)
 	return http.ListenAndServe(addr, mux)
 }
 
