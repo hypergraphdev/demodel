@@ -5,10 +5,12 @@ package gateway
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
 
+	"demodel/internal/ledger"
 	"demodel/internal/ollama"
 	"demodel/internal/p2p"
 
@@ -57,6 +59,9 @@ func (s *Server) apiMux() *http.ServeMux {
 	mux.HandleFunc("/peers", s.auth(s.handlePeers))
 	mux.HandleFunc("/status", s.auth(s.handleStatus))
 	mux.HandleFunc("/serving", s.auth(s.handleServing))
+	mux.HandleFunc("/balance", s.handleBalance) // 账本公开,不鉴权
+	mux.HandleFunc("/ledger", s.handleLedger)   // 账本公开,不鉴权
+	mux.HandleFunc("/grant", s.auth(s.handleGrant))
 	return mux
 }
 
@@ -119,11 +124,32 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "本节点繁忙,已达最大并发,请稍后重试", http.StatusServiceUnavailable)
 			return
 		}
-		text, err = s.ollama.Generate(ctx, req.Model, req.Prompt)
+		text, _, err = s.ollama.Generate(ctx, req.Model, req.Prompt) // 本地自算不计费
 		s.node.Release()
 	} else {
 		servedBy = target.String()
-		text, err = p2p.RequestRemote(ctx, s.node.Host, target, p2p.InferReq{Model: req.Model, Prompt: req.Prompt})
+		// 启用积分时:够付才放行(不透支),带上消费者签名的支付授权。
+		var auth *ledger.Authorization
+		if s.node.CreditsOn() {
+			cost := s.node.Cost(req.Model)
+			selfID := s.node.ID()
+			if !s.node.Ledger().CanSpend(selfID, cost) {
+				http.Error(w, fmt.Sprintf("积分不足:本次需 %d,余额 %d", cost, s.node.Ledger().Balance(selfID)), http.StatusPaymentRequired)
+				return
+			}
+			a := &ledger.Authorization{Consumer: selfID, Provider: servedBy, Model: req.Model, MaxCost: cost, Nonce: ledger.NewNonce()}
+			if err := a.Sign(s.node.Priv()); err != nil {
+				http.Error(w, "签名授权失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			auth = a
+		}
+		var rcpt *ledger.Receipt
+		text, rcpt, err = p2p.RequestRemote(ctx, s.node.Host, target, p2p.InferReq{Model: req.Model, Prompt: req.Prompt, Auth: auth})
+		if err == nil && rcpt != nil { // 入账消费记录并广播(本机扣分、对方加分)
+			_ = s.node.Ledger().ApplyReceipt(*rcpt)
+			s.node.BroadcastReceipt(*rcpt)
+		}
 	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -180,6 +206,9 @@ type statusResponse struct {
 	Serving      bool     `json:"serving"`       // 本机是否对外提供算力
 	Hardware     string   `json:"hardware"`      // 本机硬件画像
 	Power        int      `json:"power"`         // 本机性能权重
+	CreditsOn    bool     `json:"credits_on"`    // 是否启用积分系统
+	Issuer       bool     `json:"issuer"`        // 本机是否为发行方
+	Balance      int      `json:"balance"`       // 本机积分余额
 	DefaultModel string   `json:"default_model"` // 不指定模型时的默认值
 	Models       []string `json:"models"`        // 本机当前对外可用的模型(关闭算力后为空)
 	Load         int64    `json:"load"`          // 当前并发推理数
@@ -189,12 +218,19 @@ type statusResponse struct {
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
+	balance := 0
+	if s.node.Ledger() != nil {
+		balance = s.node.Ledger().Balance(s.node.ID())
+	}
 	writeJSON(w, statusResponse{
 		ID:           s.node.Host.ID().String(),
 		Private:      s.node.Private(),
 		Serving:      s.node.Serving(),
 		Hardware:     s.node.Hardware(),
 		Power:        s.node.Power(),
+		CreditsOn:    s.node.CreditsOn(),
+		Issuer:       s.node.IsIssuer(),
+		Balance:      balance,
 		DefaultModel: s.defaultModel,
 		Models:       s.node.Models(),
 		Load:         s.node.Load(),
@@ -202,6 +238,65 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		PeerCount:    len(s.node.Reg.Alive(time.Now())),
 		Addrs:        s.node.FullAddrs(),
 	})
+}
+
+// handleBalance 返回本机余额与全网余额表(公开)。
+func (s *Server) handleBalance(w http.ResponseWriter, _ *http.Request) {
+	if s.node.Ledger() == nil {
+		writeJSON(w, map[string]any{"enabled": false})
+		return
+	}
+	writeJSON(w, map[string]any{
+		"enabled":  s.node.CreditsOn(),
+		"id":       s.node.ID(),
+		"balance":  s.node.Ledger().Balance(s.node.ID()),
+		"balances": s.node.Ledger().Balances(),
+	})
+}
+
+// handleLedger 返回全量账本流水(公开,人人可下载、可独立验签重算)。
+func (s *Server) handleLedger(w http.ResponseWriter, _ *http.Request) {
+	if s.node.Ledger() == nil {
+		writeJSON(w, []any{})
+		return
+	}
+	writeJSON(w, s.node.Ledger().Entries())
+}
+
+type grantRequest struct {
+	To     string `json:"to"`
+	Amount int    `json:"amount"`
+	Reason string `json:"reason"`
+}
+
+// handleGrant 由发行方手动增发(后台"加分");仅发行方可用。
+func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "仅支持 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.node.IsIssuer() {
+		http.Error(w, "本节点不是发行方,无权增发", http.StatusForbidden)
+		return
+	}
+	var req grantRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求体不是合法 JSON", http.StatusBadRequest)
+		return
+	}
+	if req.To == "" || req.Amount <= 0 {
+		http.Error(w, "to 不能为空且 amount 必须为正", http.StatusBadRequest)
+		return
+	}
+	if req.Reason == "" {
+		req.Reason = "后台增发"
+	}
+	if err := s.node.Grant(req.To, req.Amount, req.Reason); err != nil {
+		http.Error(w, "增发失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	log.Printf("[账本] 发行方增发 %d 给 %s(%s)", req.Amount, req.To, req.Reason)
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 type servingRequest struct {

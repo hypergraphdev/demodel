@@ -8,8 +8,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"demodel/internal/ledger"
+
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/routing"
@@ -37,6 +40,13 @@ type Config struct {
 	IdentityPath  string   // 持久身份私钥文件路径;非空则 PeerID 跨重启不变
 	P2PPort       int      // 固定 libp2p 监听端口(TCP,非私有时 QUIC 同号);0=随机
 	RelayServer   bool     // 是否作为公网中继为他人转发(部署在公网 VPS 上时开启)
+
+	// 积分系统(可选):配了受信 issuer 才启用,否则免费共享。
+	Priv           crypto.PrivKey   // 节点身份私钥(签名回执/授权/增发);nil 则按 IdentityPath 加载
+	Ledger         *ledger.Ledger   // 共享积分账本
+	Cost           func(string) int // 模型 → 单次成本
+	IssuerSelf     bool             // 本节点是否为发行方(自动给成员发初始积分)
+	InitialCredits int              // 新成员初始积分
 }
 
 // Node 把 libp2p host、节点发现、心跳广播、在线注册表打包成一个去中心化节点。
@@ -51,6 +61,14 @@ type Node struct {
 	hardware string        // 本机硬件画像
 	power    int           // 本机性能权重 0-100
 	serving  atomic.Bool   // 本机是否对外提供算力;关闭后退化为纯网关(只转发,不本地算)
+
+	priv           crypto.PrivKey // 身份私钥(签名用)
+	led            *ledger.Ledger // 积分账本(可能为 nil)
+	cost           func(string) int
+	issuerSelf     bool
+	initialCredits int
+	ledgerTopic    *pubsub.Topic   // 账本 gossip 主题
+	granted        map[string]bool // issuer 内存记:已给谁发过初始分(防本进程内重复签发)
 }
 
 // NewNode 启动一个 libp2p 节点。提供 SwarmKeyPath 时进入"可信小圈子"私有网络模式:
@@ -76,12 +94,16 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 		libp2p.EnableRelay(),        // 允许借助中继转发(仅客户端,不替别人转发)
 	}
 
-	// 持久身份:让 PeerID 跨重启不变,接入地址才稳定。
-	if cfg.IdentityPath != "" {
-		priv, err := loadOrCreateIdentity(cfg.IdentityPath)
+	// 持久身份:优先用传入的私钥(main 已加载),否则按路径加载。让 PeerID 跨重启不变。
+	priv := cfg.Priv
+	if priv == nil && cfg.IdentityPath != "" {
+		p, err := LoadOrCreateIdentity(cfg.IdentityPath)
 		if err != nil {
 			return nil, fmt.Errorf("加载身份密钥失败: %w", err)
 		}
+		priv = p
+	}
+	if priv != nil {
 		opts = append(opts, libp2p.Identity(priv))
 	}
 
@@ -137,16 +159,33 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 		return nil, err
 	}
 
+	// 账本 gossip 主题:广播/接收签名回执与增发。
+	ledgerTopic, err := ps.Join(ledgerTopicName)
+	if err != nil {
+		return nil, err
+	}
+	ledgerSub, err := ledgerTopic.Subscribe()
+	if err != nil {
+		return nil, err
+	}
+
 	n := &Node{
-		Host:     h,
-		Reg:      NewRegistry(15 * time.Second),
-		dht:      kad,
-		topic:    topic,
-		models:   cfg.Models,
-		sem:      make(chan struct{}, maxConc),
-		private:  private,
-		hardware: cfg.Hardware,
-		power:    cfg.Power,
+		Host:           h,
+		Reg:            NewRegistry(15 * time.Second),
+		dht:            kad,
+		topic:          topic,
+		models:         cfg.Models,
+		sem:            make(chan struct{}, maxConc),
+		private:        private,
+		hardware:       cfg.Hardware,
+		power:          cfg.Power,
+		priv:           priv,
+		led:            cfg.Ledger,
+		cost:           cfg.Cost,
+		issuerSelf:     cfg.IssuerSelf,
+		initialCredits: cfg.InitialCredits,
+		granted:        make(map[string]bool),
+		ledgerTopic:    ledgerTopic,
 	}
 	n.serving.Store(true) // 默认对外提供算力
 
@@ -162,6 +201,16 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 	go n.listenLoop(ctx, sub)
 	go n.announceLoop(ctx)
 	go n.pruneLoop(ctx)
+
+	// 启用了积分(配了受信 issuer)才跑账本同步与发行循环。
+	if n.led != nil && n.led.Enabled() {
+		n.registerLedgerSync()
+		go n.ledgerLoop(ctx, ledgerSub)
+		go n.ledgerSyncLoop(ctx)
+		if n.issuerSelf {
+			go n.issuerLoop(ctx)
+		}
+	}
 
 	return n, nil
 }

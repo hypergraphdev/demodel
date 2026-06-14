@@ -88,6 +88,7 @@
   <button data-tab="overview" class="active">概览</button>
   <button data-tab="peers">网络节点</button>
   <button data-tab="chat">聊天测试</button>
+  <button data-tab="ledger">积分账本</button>
 </nav>
 <main>
   <div id="overview" class="tab active">
@@ -128,6 +129,17 @@
       <button id="send" class="primary">发送</button>
       <p class="hint">本机没装该模型时,请求会自动转发给网络里能跑它的节点;结果会标明由哪个节点算的。</p>
       <div id="result" class="result"></div>
+    </section>
+  </div>
+
+  <div id="ledger" class="tab">
+    <section>
+      <h2>积分账本(公开 · 任何人可下载验证)</h2>
+      <div id="grant-box"></div>
+      <table>
+        <thead><tr><th>类型</th><th>从 → 到</th><th>金额</th><th>说明 / 模型</th></tr></thead>
+        <tbody id="ledger-body"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+      </table>
     </section>
   </div>
 </main>
@@ -187,6 +199,8 @@ async function refresh() {
     renderServing(st);
     renderPeers(peers || []);
     renderModels(st, peers || []);
+    renderGrantBox(st);
+    refreshLedger();
     $("conn").classList.add("on");
   } catch (e) {
     $("conn").classList.remove("on");
@@ -211,6 +225,7 @@ function renderStatus(s) {
     kv("空闲 / 容量", (s.capacity - s.load) + " / " + s.capacity),
     kv("在线邻居", String(s.peer_count)),
     kv("本机模型数", String((s.models || []).length)),
+    kv("积分", s.credits_on ? (String(s.balance) + (s.issuer ? ' <span class="badge node">发行方</span>' : "")) : '<span class="empty">未启用</span>'),
   ].join("");
   $("addrs").innerHTML = (s.addrs || []).map((a) => "<li>" + esc(a) + "</li>").join("") ||
     '<li class="empty">暂无(可能尚未监听到地址)</li>';
@@ -309,6 +324,67 @@ async function send() {
     $("result").innerHTML = '<pre class="err">' + esc(e.message) + "</pre>";
   } finally {
     btn.disabled = false;
+  }
+}
+
+// 账本:拉取全量流水并渲染。
+async function refreshLedger() {
+  try {
+    const entries = await fetch("/ledger", { headers: authHeaders() }).then((r) => r.json());
+    renderLedger(entries || []);
+  } catch (e) { /* 忽略 */ }
+}
+
+function renderLedger(entries) {
+  if (!entries.length) {
+    $("ledger-body").innerHTML = '<tr><td colspan="4" class="empty">暂无记录(未启用积分或还没有流水)</td></tr>';
+    return;
+  }
+  $("ledger-body").innerHTML = entries.slice().reverse().map((e) => {
+    if (e.grant) {
+      const g = e.grant;
+      return "<tr><td><span class='badge node'>增发</span></td><td class='id'>" + esc(short(g.issuer)) +
+        " → " + esc(short(g.to)) + "</td><td>+" + g.amount + "</td><td>" + esc(g.reason || "") + "</td></tr>";
+    }
+    const r = e.receipt, a = r.auth;
+    return "<tr><td><span class='badge public'>消费</span></td><td class='id'>" + esc(short(a.consumer)) +
+      " → " + esc(short(a.provider)) + "</td><td>-" + r.cost + "</td><td>" + esc(a.model) +
+      " (" + r.tokens + " tok)</td></tr>";
+  }).join("");
+}
+
+// 发行方加分入口:仅 issuer 节点显示。
+function renderGrantBox(s) {
+  const box = $("grant-box");
+  if (!s.issuer) { box.innerHTML = ""; return; }
+  if (box.dataset.ready) return; // 只渲染一次,避免覆盖输入
+  box.dataset.ready = "1";
+  box.innerHTML =
+    '<label>给某节点加分(发行方)</label>' +
+    '<input id="grant-to" placeholder="节点 PeerID" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;font:inherit">' +
+    '<div style="display:flex;gap:8px;margin-top:8px;align-items:center">' +
+    '<input id="grant-amt" type="number" value="100" style="width:120px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;font:inherit">' +
+    '<button class="primary" id="grant-btn" style="margin:0">加分</button>' +
+    '<span id="grant-msg" style="font-size:13px"></span></div><hr style="border-color:var(--border);margin:16px 0">';
+  $("grant-btn").addEventListener("click", doGrant);
+}
+
+async function doGrant() {
+  const to = $("grant-to").value.trim();
+  const amount = parseInt($("grant-amt").value, 10);
+  if (!to || !(amount > 0)) { $("grant-msg").textContent = "请填 PeerID 和正数金额"; return; }
+  try {
+    const resp = await fetch("/grant", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ to, amount }),
+    });
+    if (!resp.ok) throw new Error(await resp.text());
+    $("grant-msg").innerHTML = '<span style="color:var(--ok)">已加 ' + amount + " 分</span>";
+    $("grant-to").value = "";
+    refreshLedger();
+  } catch (e) {
+    $("grant-msg").innerHTML = '<span style="color:var(--err)">' + esc(e.message) + "</span>";
   }
 }
 

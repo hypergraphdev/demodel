@@ -1,7 +1,9 @@
 # 激励与记账设计(RFC)
 
-> 状态:草案 · 面向**可信社区算力池**(`-swarm-key` 私有网络 / 邀请制)
-> 目标读者:实现者。本文先定清楚再写代码,避免返工。
+> 状态:**Stage 1 已实现** · 面向**可信社区算力池**(`-swarm-key` 私有网络 / 邀请制)
+> 实现:`internal/ledger`(核心+单测)、`internal/p2p/credit.go`(gossip/追平/增发)、
+> `internal/config`、网关 `/ledger` `/balance` `/grant` 与后台"积分账本"选项卡。
+> Stage 1 计费取简化口径:**每请求一口价 = 模型档次系数**(`Tokens` 字段照记,暂不按 token 计费)。
 
 ## 0. 已拍板的决策(最终)
 

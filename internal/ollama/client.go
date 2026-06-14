@@ -33,38 +33,39 @@ type generateRequest struct {
 }
 
 type generateResponse struct {
-	Response string `json:"response"`
+	Response  string `json:"response"`
+	EvalCount int    `json:"eval_count"` // 输出 token 数,用于计量
 }
 
-// Generate 用指定模型对 prompt 做一次非流式推理,返回完整文本。
-func (c *Client) Generate(ctx context.Context, model, prompt string) (string, error) {
+// Generate 用指定模型对 prompt 做一次非流式推理,返回完整文本与输出 token 数。
+func (c *Client) Generate(ctx context.Context, model, prompt string) (string, int, error) {
 	body, err := json.Marshal(generateRequest{Model: model, Prompt: prompt, Stream: false})
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/generate", bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("调用 ollama 失败: %w", err)
+		return "", 0, fmt.Errorf("调用 ollama 失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		data, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("ollama 返回 %d: %s", resp.StatusCode, string(data))
+		return "", 0, fmt.Errorf("ollama 返回 %d: %s", resp.StatusCode, string(data))
 	}
 
 	var out generateResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return out.Response, nil
+	return out.Response, out.EvalCount, nil
 }
 
 // Models 返回本机已安装的模型名列表,用于向网络广播"我能跑什么"。

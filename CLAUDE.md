@@ -53,12 +53,17 @@ go vet ./...                 # 静态检查
 | `internal/p2p/registry.go` | 线程安全的在线节点表(TTL 剔除掉线节点) |
 | `internal/p2p/psk.go` | 私有网络预共享密钥的加载/生成 |
 | `internal/p2p/identity.go` | 持久身份私钥的加载/生成(PeerID 跨重启不变) |
+| `internal/p2p/credit.go` | 积分:账本 gossip 广播/接收、追平同步、发行方增发 |
+| `internal/ledger/ledger.go` | 积分账本核心:签名回执/增发、余额、哈希链、防篡改(带单测) |
+| `internal/config/config.go` | 积分/计费配置(issuer 名单、初始积分、模型档次系数) |
 
 ## 关键约定与设计
 
 - **代码注释一律中文**,保持简洁;函数小、职责单一,避免过度设计。
 - **负载/限流用信号量**:`Node.sem`(带缓冲 channel)。`TryAcquire()/Release()` 配对使用;`Load()` = `len(sem)`。新增需要占用算力的入口都要走 `TryAcquire`。
 - **能力感知路由(本地优先)**:`route()` 先选本机(有模型且有空闲槽位),否则在能跑该模型的远程里选**空闲度(capacity-load)最高**的,平局比 `power`。`-max-concurrent` 因此一身二职——既是限流,也代表机器算力档次(越强设越大,路由会自然多分给它)。`power` 仅平局时择优,是粗略启发值,别当精确性能。
+- **积分是 opt-in**:只有配了受信发行方(`-issuer`/`-issuer-self`)才启用余额闸门,否则保持免费共享(向后兼容)。启用后跨节点转发要"够付才放行"(不透支),消费签授权、提供者签回执,经 `demodel/ledger` gossip + 定期追平同步达成最终一致(余额是可交换累加,无需共识)。增发须受信 issuer 签名。详见 `docs/INCENTIVE.md`。
+- **`/ledger`、`/balance` 公开不鉴权**(账本设计为人人可查);`/grant` 仅发行方可用且走鉴权。计费 Stage 1 为"每请求一口价=模型档次系数",token 数照记不计费。
 - **`LocalGenerator` 接口**解耦 p2p 与 ollama —— p2p 不直接依赖 ollama 包。
 - **Config 结构体**传参,避免 `NewNode` 参数膨胀。
 - **本机 Ollama 可选(去中心化核心)**:连不上不退出,以"纯网关"模式启动(空模型列表),`/chat` 自动转发给网络里能跑该模型的远程节点;全网都没有则返回 503。本机能否推理不是前提。

@@ -156,6 +156,13 @@ func New(path string, issuers []string) (*Ledger, error) {
 	return l, nil
 }
 
+// Enabled 是否启用积分(配了受信 issuer 才算启用,否则免费共享)。
+func (l *Ledger) Enabled() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.trusted) > 0
+}
+
 // Balance 返回某节点的积分余额。
 func (l *Ledger) Balance(id string) int {
 	l.mu.Lock()

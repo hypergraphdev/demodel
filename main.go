@@ -18,10 +18,15 @@ import (
 	"strings"
 	"syscall"
 
+	"demodel/internal/config"
 	"demodel/internal/gateway"
+	"demodel/internal/ledger"
 	"demodel/internal/ollama"
 	"demodel/internal/p2p"
 	"demodel/internal/sysinfo"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 func main() {
@@ -38,6 +43,10 @@ func main() {
 	p2pPort := flag.Int("p2p-port", 0, "固定 libp2p 监听端口(配合公网/中继时地址才稳定);0=随机")
 	relayServer := flag.Bool("relay-server", false, "作为公网中继为他人转发连接(部署在公网 VPS 上时开启)")
 	apiKey := flag.String("api-key", "", "HTTP API 鉴权密钥;非空时 /chat 等接口需带 X-API-Key 或 Bearer(暴露公网时必设)")
+	configPath := flag.String("config", "demodel.json", "积分/计费配置文件(可选,不存在则用默认)")
+	ledgerPath := flag.String("ledger", "ledger.jsonl", "积分账本文件路径")
+	issuers := flag.String("issuer", "", "受信发行方 PeerID,多个逗号分隔(配了才启用积分)")
+	issuerSelf := flag.Bool("issuer-self", false, "本节点作为发行方:给成员发初始积分、后台可加分")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -59,18 +68,45 @@ func main() {
 	hw := sysinfo.Detect()
 	log.Printf("本机硬件: %s (power=%d)", hw.Label, hw.Power)
 
+	// 积分系统(可选):有持久身份才能签名;配了受信发行方才真正启用。
+	cfg := config.Load(*configPath)
+	trusted := append(splitNonEmpty(*issuers), cfg.Issuers...)
+	var priv crypto.PrivKey
+	var led *ledger.Ledger
+	if *identity != "" {
+		priv, err = p2p.LoadOrCreateIdentity(*identity)
+		if err != nil {
+			log.Fatalf("加载身份密钥失败: %v", err)
+		}
+		if pid, e := peer.IDFromPublicKey(priv.GetPublic()); e == nil && *issuerSelf {
+			trusted = append(trusted, pid.String())
+		}
+		led, err = ledger.New(*ledgerPath, trusted)
+		if err != nil {
+			log.Fatalf("加载账本失败: %v", err)
+		}
+		if led.Enabled() {
+			log.Printf("[积分] 已启用 · 初始积分=%d · 受信发行方=%v", cfg.InitialCredits, trusted)
+		}
+	}
+
 	node, err := p2p.NewNode(ctx, p2p.Config{
-		Models:        models,
-		Peers:         splitNonEmpty(*peers),
-		Relays:        splitNonEmpty(*relays),
-		SwarmKeyPath:  *swarmKey,
-		EnableUPnP:    *upnp,
-		MaxConcurrent: *maxConc,
-		Hardware:      hw.Label,
-		Power:         hw.Power,
-		IdentityPath:  *identity,
-		P2PPort:       *p2pPort,
-		RelayServer:   *relayServer,
+		Models:         models,
+		Peers:          splitNonEmpty(*peers),
+		Relays:         splitNonEmpty(*relays),
+		SwarmKeyPath:   *swarmKey,
+		EnableUPnP:     *upnp,
+		MaxConcurrent:  *maxConc,
+		Hardware:       hw.Label,
+		Power:          hw.Power,
+		IdentityPath:   *identity,
+		P2PPort:        *p2pPort,
+		RelayServer:    *relayServer,
+		Priv:           priv,
+		Ledger:         led,
+		Cost:           cfg.Cost,
+		IssuerSelf:     *issuerSelf,
+		InitialCredits: cfg.InitialCredits,
 	})
 	if err != nil {
 		log.Fatalf("启动 P2P 节点失败: %v", err)
