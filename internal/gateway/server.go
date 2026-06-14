@@ -3,6 +3,7 @@
 package gateway
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -62,6 +63,9 @@ func (s *Server) apiMux() *http.ServeMux {
 	mux.HandleFunc("/balance", s.handleBalance) // 账本公开,不鉴权
 	mux.HandleFunc("/ledger", s.handleLedger)   // 账本公开,不鉴权
 	mux.HandleFunc("/grant", s.auth(s.handleGrant))
+	// OpenAI 兼容接口:现成客户端(Cursor/Open WebUI 等)填 baseURL + api-key 即可用。
+	mux.HandleFunc("/v1/chat/completions", s.auth(s.handleOpenAIChat))
+	mux.HandleFunc("/v1/models", s.auth(s.handleOpenAIModels))
 	return mux
 }
 
@@ -105,58 +109,68 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		req.Model = s.defaultModel
 	}
 
-	ctx := r.Context()
-	target, local := s.route(req.Model)
-	// 纯网关模式下本机没有该模型,若网络里也没有节点能跑,直接给出清晰提示。
-	if !local && target == "" {
-		http.Error(w, "网络中暂无能跑该模型的节点: "+req.Model, http.StatusServiceUnavailable)
-		return
-	}
-
-	var (
-		text     string
-		err      error
-		servedBy string
-	)
-	if local {
-		servedBy = s.node.Host.ID().String()
-		if !s.node.TryAcquire() {
-			http.Error(w, "本节点繁忙,已达最大并发,请稍后重试", http.StatusServiceUnavailable)
-			return
-		}
-		text, _, err = s.ollama.Generate(ctx, req.Model, req.Prompt) // 本地自算不计费
-		s.node.Release()
-	} else {
-		servedBy = target.String()
-		// 启用积分时:够付才放行(不透支),带上消费者签名的支付授权。
-		var auth *ledger.Authorization
-		if s.node.CreditsOn() {
-			cost := s.node.Cost(req.Model)
-			selfID := s.node.ID()
-			if !s.node.Ledger().CanSpend(selfID, cost) {
-				http.Error(w, fmt.Sprintf("积分不足:本次需 %d,余额 %d", cost, s.node.Ledger().Balance(selfID)), http.StatusPaymentRequired)
-				return
-			}
-			a := &ledger.Authorization{Consumer: selfID, Provider: servedBy, Model: req.Model, MaxCost: cost, Nonce: ledger.NewNonce()}
-			if err := a.Sign(s.node.Priv()); err != nil {
-				http.Error(w, "签名授权失败: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-			auth = a
-		}
-		var rcpt *ledger.Receipt
-		text, rcpt, err = p2p.RequestRemote(ctx, s.node.Host, target, p2p.InferReq{Model: req.Model, Prompt: req.Prompt, Auth: auth})
-		if err == nil && rcpt != nil { // 入账消费记录并广播(本机扣分、对方加分)
-			_ = s.node.Ledger().ApplyReceipt(*rcpt)
-			s.node.BroadcastReceipt(*rcpt)
-		}
-	}
+	c, code, err := s.complete(r.Context(), req.Model, req.Prompt)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, err.Error(), code)
 		return
 	}
+	writeJSON(w, chatResponse{Response: c.text, ServedBy: c.servedBy, Local: c.local})
+}
 
-	writeJSON(w, chatResponse{Response: text, ServedBy: servedBy, Local: local})
+// completion 是一次推理的结果:文本 + 由谁处理 + 输出 token 数。
+type completion struct {
+	text     string
+	servedBy string
+	local    bool
+	tokens   int
+}
+
+// complete 路由并执行一次推理(本地优先 / 否则转发),内含积分流程。
+// 返回结果、出错时应使用的 HTTP 状态码、错误。被 /chat 与 /v1/chat/completions 复用。
+func (s *Server) complete(ctx context.Context, model, prompt string) (completion, int, error) {
+	target, local := s.route(model)
+	if !local && target == "" {
+		return completion{}, http.StatusServiceUnavailable, fmt.Errorf("网络中暂无能跑该模型的节点: %s", model)
+	}
+
+	if local {
+		if !s.node.TryAcquire() {
+			return completion{}, http.StatusServiceUnavailable, fmt.Errorf("本节点繁忙,已达最大并发,请稍后重试")
+		}
+		text, tokens, err := s.ollama.Generate(ctx, model, prompt) // 本地自算不计费
+		s.node.Release()
+		if err != nil {
+			return completion{}, http.StatusBadGateway, err
+		}
+		return completion{text: text, servedBy: s.node.ID(), local: true, tokens: tokens}, http.StatusOK, nil
+	}
+
+	servedBy := target.String()
+	// 启用积分时:够付才放行(不透支),带上消费者签名的支付授权。
+	var auth *ledger.Authorization
+	if s.node.CreditsOn() {
+		cost := s.node.Cost(model)
+		selfID := s.node.ID()
+		if !s.node.Ledger().CanSpend(selfID, cost) {
+			return completion{}, http.StatusPaymentRequired, fmt.Errorf("积分不足:本次需 %d,余额 %d", cost, s.node.Ledger().Balance(selfID))
+		}
+		a := &ledger.Authorization{Consumer: selfID, Provider: servedBy, Model: model, MaxCost: cost, Nonce: ledger.NewNonce()}
+		if err := a.Sign(s.node.Priv()); err != nil {
+			return completion{}, http.StatusInternalServerError, fmt.Errorf("签名授权失败: %w", err)
+		}
+		auth = a
+	}
+	text, rcpt, err := p2p.RequestRemote(ctx, s.node.Host, target, p2p.InferReq{Model: model, Prompt: prompt, Auth: auth})
+	if err != nil {
+		return completion{}, http.StatusBadGateway, err
+	}
+	tokens := 0
+	if rcpt != nil { // 入账消费记录并广播(本机扣分、对方加分)
+		_ = s.node.Ledger().ApplyReceipt(*rcpt)
+		s.node.BroadcastReceipt(*rcpt)
+		tokens = rcpt.Tokens
+	}
+	return completion{text: text, servedBy: servedBy, local: false, tokens: tokens}, http.StatusOK, nil
 }
 
 // route 选择由谁处理这次请求(能力感知,本地优先):

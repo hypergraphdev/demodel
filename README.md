@@ -61,6 +61,22 @@ curl http://localhost:8080/peers
 
 `served_by` 字段能直观看到这次请求是本地算的还是被转发到了别的节点。
 
+## OpenAI 兼容接口
+
+网关同时暴露 `/v1/chat/completions` 与 `/v1/models`,**现成客户端(Cursor、Open WebUI、openai SDK 等)
+把 baseURL 指过来即可直接用**——出差时配一下,就用上了家里/社区的算力:
+
+- **Base URL**:`http://<网关地址>/v1`
+- **API Key**:你的 `-api-key`(通过 `Authorization: Bearer` 传)
+
+```bash
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"gemma4:12b","messages":[{"role":"user","content":"你好"}]}'
+```
+
+支持 `"stream": true`(SSE)。请求照样走能力感知路由与积分体系。
+
 ## 安全模式:可信小圈子(推荐)
 
 默认配置已做安全收敛:**网关只绑 `127.0.0.1`、UPnP 关闭、推理有并发上限**。
