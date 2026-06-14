@@ -1,0 +1,73 @@
+# CLAUDE.md
+
+本文件指导 Claude Code 在本仓库中工作。
+
+## 项目是什么
+
+demodel 是一个**去中心化 AI 节点**:把本机 Ollama 的推理能力接入一个无中心服务器的 libp2p P2P 网络,多台机器互相共享算力。每个节点同时是**算力提供者**和**接入网关**。
+
+目标场景:和信任的人组一个"封不掉"的私有 AI 网络(可信小圈子模式),或开放贡献算力(公网模式)。
+
+## 常用命令
+
+```bash
+go build -o demodel .        # 编译
+go vet ./...                 # 静态检查
+./demodel                    # 单机运行(网关默认 127.0.0.1:8080)
+./demodel -swarm-key ./swarm.key   # 私有网络模式(首次自动生成密钥)
+./demodel -h                 # 查看全部参数
+```
+
+调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`。
+
+> ⚠️ 没有单元测试。验证靠手动跑节点 + curl。改完务必 `go build` + `go vet`,并实跑一遍 `/chat`。
+> 服务由用户自行启动,通常不需要你来起服务。
+
+## 架构与数据流
+
+```
+客户端 --HTTP--> Gateway --Router--> 本地 Ollama  或  转发给远程节点
+                                          ^                  |
+                                          +-- libp2p P2P 网络 --+
+                                          (发现 / 心跳 / 转发)
+```
+
+一次 `/chat` 请求:网关收到 → `route()` 在"能跑该模型"的节点里选负载最低的(自己也是候选,平局优先本地)→ 本地则调 Ollama,远程则开 libp2p stream 转发 → 返回,`served_by` 标明谁算的。
+
+## 模块职责(每个文件干一件事)
+
+| 文件 | 职责 |
+|------|------|
+| `main.go` | 解析 flag,装配 ollama/node/gateway,处理退出信号 |
+| `internal/ollama/client.go` | 调本机 Ollama API(`Generate` / `Models`) |
+| `internal/gateway/server.go` | HTTP 入口 + 路由决策(`route()` 选节点) |
+| `internal/p2p/node.go` | libp2p host 创建、NAT 选项、DHT、心跳广播、并发令牌 |
+| `internal/p2p/discovery.go` | DHT 接入与 rendezvous 节点发现 |
+| `internal/p2p/inference.go` | 节点间推理转发协议(handler + 调用方) |
+| `internal/p2p/registry.go` | 线程安全的在线节点表(TTL 剔除掉线节点) |
+| `internal/p2p/psk.go` | 私有网络预共享密钥的加载/生成 |
+
+## 关键约定与设计
+
+- **代码注释一律中文**,保持简洁;函数小、职责单一,避免过度设计。
+- **负载/限流用信号量**:`Node.sem`(带缓冲 channel)。`TryAcquire()/Release()` 配对使用;`Load()` = `len(sem)`。新增需要占用算力的入口都要走 `TryAcquire`。
+- **`LocalGenerator` 接口**解耦 p2p 与 ollama —— p2p 不直接依赖 ollama 包。
+- **Config 结构体**传参,避免 `NewNode` 参数膨胀。
+- **安全默认值**:网关绑 `127.0.0.1`、`-upnp` 默认关、`-max-concurrent` 默认 4。**不要随意放宽这些默认值。**
+
+## 容易踩的坑(改之前先知道)
+
+1. **PSK 私有网络与 QUIC 不兼容**:启用 `-swarm-key` 时只能监听 TCP,代码里据此条件性地加 QUIC 监听地址(见 `node.go` 的 `listen`)。别无条件加 QUIC。
+2. **私有模式不连公共 DHT**:`startDHTDiscovery` 按 `n.private` 分流——私有用自己人 `-peer` 引种,公网才连 IPFS 公共 bootstrap。
+3. **mDNS 在部分 macOS 上不触发**(本机实测过):跨网/同机可靠组网用 `-peer` 显式 bootstrap。
+4. **节点 TTL 15 秒**:刚掉线的节点在被剔除前仍可能被路由选中,导致转发 502。这是已知行为,不是 bug。
+5. **`swarm.key` 绝不入库**:已在 `.gitignore`。任何含密钥的改动都要先确认不会被提交。
+
+## 远程仓库
+
+`http://github.com/hypergraphdev/demodel.git`(Gitea),主分支 `main`。
+
+## 文档
+
+- `README.md` —— 架构概览与快速上手
+- `docs/DEPLOY.md` —— 完整部署/组网/排错/安全手册
