@@ -90,8 +90,7 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- 流式(SSE)---
-// 注:底层推理目前是非流式的,这里把已得到的完整结果以 SSE 形式发出(角色块 + 内容块 + 结束),
-// 让要求 stream 的客户端正常工作。逐 token 真流式留待后续。
+// 底层是真流式:Ollama 逐 token 产出,经 p2p 流式帧透传,这里逐段转成 SSE chunk 发出。
 
 type oaiDelta struct {
 	Role    string `json:"role,omitempty"`

@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"demodel/internal/ledger"
 	"demodel/internal/ollama"
 	"demodel/internal/p2p"
+	"demodel/internal/x402pay"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -29,13 +31,15 @@ type Server struct {
 	node         *p2p.Node
 	ollama       *ollama.Client
 	defaultModel string
-	apiKey       string // 非空则数据接口需鉴权(出差/暴露公网时必备)
+	apiKey       string        // 非空则数据接口需鉴权(出差/暴露公网时必备)
+	pay          *x402pay.Gate // nil = 免费模式(默认),非 nil 则推理接口按次收费
 }
 
 // New 创建网关。defaultModel 是客户端不指定模型时的默认值(如 gemma4:12b)。
 // apiKey 非空时,/chat /peers /status /serving 需带 X-API-Key 或 Bearer 鉴权。
-func New(node *p2p.Node, oc *ollama.Client, defaultModel, apiKey string) *Server {
-	return &Server{node: node, ollama: oc, defaultModel: defaultModel, apiKey: apiKey}
+// pay 为 nil 表示免费共享(默认);非 nil 时推理接口走 x402 按次付费。
+func New(node *p2p.Node, oc *ollama.Client, defaultModel, apiKey string, pay *x402pay.Gate) *Server {
+	return &Server{node: node, ollama: oc, defaultModel: defaultModel, apiKey: apiKey, pay: pay}
 }
 
 // auth 包一层鉴权:apiKey 为空时直接放行(默认仅本机可访问,向后兼容);
@@ -54,18 +58,24 @@ func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// PaidRoutes 是启用 x402 后需要付费的接口(格式 "方法 路径")。
+// 只有真正消耗算力的推理接口收费;元数据与公开账本永远免费。
+var PaidRoutes = []string{"POST /chat", "POST /v1/chat/completions"}
+
 // apiMux 注册对外的核心 API 路由(供客户端与后台页面调用)。
+// 鉴权在外、付费在内:先确认你有权访问,再确认你付了钱。
 func (s *Server) apiMux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/chat", s.auth(s.handleChat))
+	mux.HandleFunc("/chat", s.auth(s.pay.Protect(s.handleChat)))
 	mux.HandleFunc("/peers", s.auth(s.handlePeers))
+	mux.HandleFunc("/models", s.auth(s.handleModels))
 	mux.HandleFunc("/status", s.auth(s.handleStatus))
 	mux.HandleFunc("/serving", s.auth(s.handleServing))
 	mux.HandleFunc("/balance", s.handleBalance) // 账本公开,不鉴权
 	mux.HandleFunc("/ledger", s.handleLedger)   // 账本公开,不鉴权
 	mux.HandleFunc("/grant", s.auth(s.handleGrant))
 	// OpenAI 兼容接口:现成客户端(Cursor/Open WebUI 等)填 baseURL + api-key 即可用。
-	mux.HandleFunc("/v1/chat/completions", s.auth(s.handleOpenAIChat))
+	mux.HandleFunc("/v1/chat/completions", s.auth(s.pay.Protect(s.handleOpenAIChat)))
 	mux.HandleFunc("/v1/models", s.auth(s.handleOpenAIModels))
 	return mux
 }
@@ -146,7 +156,7 @@ func (s *Server) complete(ctx context.Context, model, prompt string) (completion
 // completeStream 路由并流式执行一次推理(本地优先 / 否则转发),每段文本回调 onDelta。
 // 路由/积分/限流等前置错误在任何 delta 之前返回(调用方可据此安全地决定是否已开始 SSE)。
 func (s *Server) completeStream(ctx context.Context, model, prompt string, onDelta func(string)) (streamResult, int, error) {
-	target, local := s.route(model)
+	target, resolved, local := s.route(model)
 	if !local && target == "" {
 		return streamResult{}, http.StatusServiceUnavailable, fmt.Errorf("网络中暂无能跑该模型的节点: %s", model)
 	}
@@ -155,7 +165,7 @@ func (s *Server) completeStream(ctx context.Context, model, prompt string, onDel
 		if !s.node.TryAcquire() {
 			return streamResult{}, http.StatusServiceUnavailable, fmt.Errorf("本节点繁忙,已达最大并发,请稍后重试")
 		}
-		tokens, err := s.ollama.GenerateStream(ctx, model, prompt, onDelta) // 本地自算不计费
+		tokens, err := s.ollama.GenerateStream(ctx, resolved, prompt, onDelta) // 本地自算不计费
 		s.node.Release()
 		if err != nil {
 			return streamResult{}, http.StatusBadGateway, err
@@ -167,18 +177,18 @@ func (s *Server) completeStream(ctx context.Context, model, prompt string, onDel
 	// 启用积分时:够付才放行(不透支),带上消费者签名的支付授权。
 	var auth *ledger.Authorization
 	if s.node.CreditsOn() {
-		cost := s.node.Cost(model)
+		cost := s.node.Cost(resolved)
 		selfID := s.node.ID()
 		if !s.node.Ledger().CanSpend(selfID, cost) {
 			return streamResult{}, http.StatusPaymentRequired, fmt.Errorf("积分不足:本次需 %d,余额 %d", cost, s.node.Ledger().Balance(selfID))
 		}
-		a := &ledger.Authorization{Consumer: selfID, Provider: servedBy, Model: model, MaxCost: cost, Nonce: ledger.NewNonce()}
+		a := &ledger.Authorization{Consumer: selfID, Provider: servedBy, Model: resolved, MaxCost: cost, Nonce: ledger.NewNonce()}
 		if err := a.Sign(s.node.Priv()); err != nil {
 			return streamResult{}, http.StatusInternalServerError, fmt.Errorf("签名授权失败: %w", err)
 		}
 		auth = a
 	}
-	rcpt, err := p2p.RequestRemoteStream(ctx, s.node.Host, target, p2p.InferReq{Model: model, Prompt: prompt, Auth: auth}, onDelta)
+	rcpt, err := p2p.RequestRemoteStream(ctx, s.node.Host, target, p2p.InferReq{Model: resolved, Prompt: prompt, Auth: auth}, onDelta)
 	if err != nil {
 		return streamResult{}, http.StatusBadGateway, err
 	}
@@ -198,16 +208,20 @@ func (s *Server) completeStream(ctx context.Context, model, prompt string, onDel
 //  3. 远程也都满了但本机能跑(只是满)→ 回落本机,让它返回"繁忙"(比"无节点"更准确)。
 //
 // 这样:小模型本机秒回;本机装不下的大模型自动转给大内存机器;本机被打满时溢出到最空闲的强机(如 4090)。
+//
+// 同时返回 resolved —— 目标机器上该模型的实际名字(见 matchModel)。客户端写 "qwen3"、
+// 对端装的是 "qwen3:14b" 时,必须拿这个实际名去调用,否则对端 Ollama 找不到模型。
 // 返回 target 为空且 local=false 表示全网都没有能跑该模型的节点。
-func (s *Server) route(model string) (target peer.ID, local bool) {
-	localCanServe := hasModel(s.node.Models(), model)
-	if localCanServe && s.node.Capacity()-int(s.node.Load()) > 0 {
-		return target, true // 本机有空闲,直接本地算
+func (s *Server) route(model string) (target peer.ID, resolved string, local bool) {
+	localName := matchModel(s.node.Models(), model)
+	if localName != "" && s.node.Capacity()-int(s.node.Load()) > 0 {
+		return target, localName, true // 本机有空闲,直接本地算
 	}
 
 	bestFree, bestPower := 0, -1
 	for _, p := range s.node.Reg.Alive(time.Now()) {
-		if !hasModel(p.Models, model) {
+		name := matchModel(p.Models, model)
+		if name == "" {
 			continue
 		}
 		free := p.Capacity - p.Load
@@ -218,17 +232,73 @@ func (s *Server) route(model string) (target peer.ID, local bool) {
 		if err != nil {
 			continue
 		}
-		bestFree, bestPower = free, p.Power
+		bestFree, bestPower, resolved = free, p.Power, name
 		target = id
 	}
 	if target != "" {
-		return target, false
+		return target, resolved, false
 	}
-	return target, localCanServe // 无空闲远程:本机能跑就回落本机(返回繁忙),否则无节点
+	// 无空闲远程:本机能跑就回落本机(返回繁忙),否则无节点
+	return target, localName, localName != ""
 }
 
 func (s *Server) handlePeers(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, s.node.Reg.Alive(time.Now()))
+}
+
+// modelProvider 是某个模型的一个可用提供方(本机或远程节点)。
+type modelProvider struct {
+	ID       string `json:"id"`
+	Local    bool   `json:"local"`
+	Load     int    `json:"load"`
+	Capacity int    `json:"capacity"`
+	Free     int    `json:"free"` // 空闲度,路由就是按它择优
+	Hardware string `json:"hardware"`
+	Power    int    `json:"power"`
+}
+
+type modelEntry struct {
+	Model     string          `json:"model"`
+	Providers []modelProvider `json:"providers"`
+}
+
+// handleModels 返回全网模型分布:哪些模型可用、各自由哪些节点提供、还剩多少空闲。
+// 多机联调时用它一眼看清"谁装了什么",不必自己去比对 /peers 的原始数据。
+func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
+	byModel := make(map[string][]modelProvider)
+	for _, m := range s.node.Models() {
+		byModel[m] = append(byModel[m], modelProvider{
+			ID:       s.node.ID(),
+			Local:    true,
+			Load:     int(s.node.Load()),
+			Capacity: s.node.Capacity(),
+			Free:     s.node.Capacity() - int(s.node.Load()),
+			Hardware: s.node.Hardware(),
+			Power:    s.node.Power(),
+		})
+	}
+	for _, p := range s.node.Reg.Alive(time.Now()) {
+		for _, m := range p.Models {
+			byModel[m] = append(byModel[m], modelProvider{
+				ID:       p.ID,
+				Load:     p.Load,
+				Capacity: p.Capacity,
+				Free:     p.Capacity - p.Load,
+				Hardware: p.Hardware,
+				Power:    p.Power,
+			})
+		}
+	}
+	names := make([]string, 0, len(byModel))
+	for m := range byModel {
+		names = append(names, m)
+	}
+	sort.Strings(names) // 排序输出,便于两台机器上肉眼比对
+	out := make([]modelEntry, 0, len(names))
+	for _, m := range names {
+		out = append(out, modelEntry{Model: m, Providers: byModel[m]})
+	}
+	writeJSON(w, out)
 }
 
 // statusResponse 是后台首页展示的"本机状态"快照。
@@ -238,9 +308,11 @@ type statusResponse struct {
 	Serving      bool     `json:"serving"`       // 本机是否对外提供算力
 	Hardware     string   `json:"hardware"`      // 本机硬件画像
 	Power        int      `json:"power"`         // 本机性能权重
-	CreditsOn    bool     `json:"credits_on"`    // 是否启用积分系统
+	CreditsOn    bool     `json:"credits_on"`    // 是否启用积分系统(节点间结算)
 	Issuer       bool     `json:"issuer"`        // 本机是否为发行方
 	Balance      int      `json:"balance"`       // 本机积分余额
+	Paid         bool     `json:"paid"`          // 对外是否按次收费(x402)
+	PayInfo      string   `json:"pay_info"`      // 收费模式说明(免费 / 价格+网络+收款地址)
 	DefaultModel string   `json:"default_model"` // 不指定模型时的默认值
 	Models       []string `json:"models"`        // 本机当前对外可用的模型(关闭算力后为空)
 	Load         int64    `json:"load"`          // 当前并发推理数
@@ -263,6 +335,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		CreditsOn:    s.node.CreditsOn(),
 		Issuer:       s.node.IsIssuer(),
 		Balance:      balance,
+		Paid:         s.pay.Enabled(),
+		PayInfo:      s.pay.Describe(),
 		DefaultModel: s.defaultModel,
 		Models:       s.node.Models(),
 		Load:         s.node.Load(),
@@ -371,13 +445,32 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func hasModel(models []string, want string) bool {
+// matchModel 在一批模型里找出与 want 对应的实际模型名,返回空串表示跑不了。
+//
+// Ollama 的模型名带 tag(如 qwen3:14b),而客户端常常只写 qwen3。跨机器时两台
+// 装的 tag 往往不同,精确匹配会直接判定"全网没有该模型"。匹配顺序:
+// 完全相同 → want:latest → 以 "want:" 开头(取字典序最小,保证每次结果一致)。
+// want 已带 tag 时只认精确匹配——用户指定了版本,不能悄悄换成别的版本。
+func matchModel(models []string, want string) string {
 	for _, m := range models {
 		if m == want {
-			return true
+			return m
 		}
 	}
-	return false
+	if strings.Contains(want, ":") {
+		return ""
+	}
+	prefix := want + ":"
+	best := ""
+	for _, m := range models {
+		if m == want+":latest" {
+			return m
+		}
+		if strings.HasPrefix(m, prefix) && (best == "" || m < best) {
+			best = m
+		}
+	}
+	return best
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

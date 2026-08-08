@@ -24,6 +24,7 @@ import (
 	"demodel/internal/ollama"
 	"demodel/internal/p2p"
 	"demodel/internal/sysinfo"
+	"demodel/internal/x402pay"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -47,6 +48,12 @@ func main() {
 	ledgerPath := flag.String("ledger", "ledger.jsonl", "积分账本文件路径")
 	issuers := flag.String("issuer", "", "受信发行方 PeerID,多个逗号分隔(配了才启用积分)")
 	issuerSelf := flag.Bool("issuer-self", false, "本节点作为发行方:给成员发初始积分、后台可加分")
+	// x402 对外收费(默认关闭 = 免费共享,不强制收费)
+	payMode := flag.String("pay", "free", "对外收费模式:free=免费共享(默认) | x402=按次收稳定币")
+	payTo := flag.String("pay-to", "", "x402 收款 EVM 地址(0x...);-pay=x402 时必填")
+	payPrice := flag.String("pay-price", x402pay.DefaultPrice, "x402 单次调用价格,如 $0.001")
+	payNetwork := flag.String("pay-network", x402pay.DefaultNetwork, "x402 网络(CAIP-2),默认 Base Sepolia 测试网")
+	payFacilitator := flag.String("pay-facilitator", x402pay.DefaultFacilitator, "x402 facilitator 地址(负责验签与链上结算)")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -129,7 +136,21 @@ func main() {
 		log.Printf("[警告] 服务绑定到了非本机地址但未设 -api-key,任何人都能调用你的算力。建议设置 -api-key。")
 	}
 
-	srv := gateway.New(node, oc, *model, *apiKey)
+	// 对外收费闸门:默认 free —— 免费共享,与之前行为完全一致。
+	// 只有显式 -pay=x402 才启用按次付费,且只作用于推理接口。
+	gate, err := x402pay.New(ctx, x402pay.Config{
+		Enabled:     strings.EqualFold(*payMode, "x402"),
+		PayTo:       *payTo,
+		Price:       *payPrice,
+		Network:     *payNetwork,
+		Facilitator: *payFacilitator,
+	}, gateway.PaidRoutes)
+	if err != nil {
+		log.Fatalf("初始化 x402 收费失败: %v", err)
+	}
+	log.Printf("对外计费: %s", gate.Describe())
+
+	srv := gateway.New(node, oc, *model, *apiKey, gate)
 
 	// 核心服务 API 与管理后台分两个端口、各跑一个 goroutine,主 goroutine 等退出信号。
 	go func() {
