@@ -104,6 +104,6 @@ go run ./cmd/paytest -url http://127.0.0.1:8080/chat  # 付费调用测试(需 X
 
 - `README.md` —— 架构概览与快速上手
 - `docs/DEPLOY.md` —— 完整部署/组网/排错/安全手册
-- `docs/TWO-MAC-TEST.md` —— 两台 Mac 跑不同模型的组网实测手册(逐步命令 + 预期输出 + 排错表)
+- `docs/TWO-MAC-TEST.md` / `docs/TWO-MAC-TEST.en.md` —— 两台 Mac 跑不同模型的组网实测手册(逐步命令 + 预期输出 + 排错表 + 实测记录),中英双语,**改一份要同步另一份**
 - `docs/INCENTIVE.md` —— 积分/账本设计 RFC(含"为什么不上链"的论证与威胁模型)
 - `docs/X402.md` —— 对外按次收费:开关、Base Sepolia 配置、领测试币、付款实测与诚实局限清单

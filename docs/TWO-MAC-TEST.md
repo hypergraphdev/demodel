@@ -1,5 +1,7 @@
 # 两台 Mac 组网实测手册
 
+> English: [TWO-MAC-TEST.en.md](TWO-MAC-TEST.en.md)
+
 目标:两台 Mac 各跑一个**不同的模型**,组成 P2P 网络,验证"本机没有的模型自动转发给对方"。
 
 | | Mac A | Mac B |
