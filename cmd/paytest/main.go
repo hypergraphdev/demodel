@@ -32,25 +32,28 @@ import (
 	x402http "github.com/x402-foundation/x402/go/http"
 	evmclient "github.com/x402-foundation/x402/go/mechanisms/evm/exact/client"
 	evmsigners "github.com/x402-foundation/x402/go/signers/evm"
+
+	"demodel/internal/i18n"
 )
 
 func main() {
 	url := flag.String("url", "http://127.0.0.1:8080/chat", "目标接口(/chat 或 /v1/chat/completions)")
 	prompt := flag.String("prompt", "用一句话介绍你自己", "提示词")
 	model := flag.String("model", "", "模型名,留空用节点默认值")
+	lang := flag.String("lang", "en", "output language / 输出语言: en | zh")
 	flag.Parse()
+	i18n.Set(*lang)
 
 	key := os.Getenv("X402_PRIVATE_KEY")
 	if key == "" {
-		log.Fatal("请先设置环境变量 X402_PRIVATE_KEY(0x 开头的测试网私钥)。\n" +
-			"务必用专门的测试钱包,不要用有真实资产的私钥。")
+		log.Fatal(i18n.T("pay.no_key"))
 	}
 
 	signer, err := evmsigners.NewClientSignerFromPrivateKey(key)
 	if err != nil {
-		log.Fatalf("私钥无效: %v", err)
+		log.Fatal(i18n.T("pay.bad_key", err))
 	}
-	log.Printf("付款地址: %s", signer.Address())
+	log.Print(i18n.T("pay.payer", signer.Address()))
 
 	// 注册 EVM exact 方案;eip155:* 表示所有 EVM 网络都用它。
 	client := x402.Newx402Client().
@@ -61,11 +64,11 @@ func main() {
 	)
 
 	body, _ := json.Marshal(map[string]string{"model": *model, "prompt": *prompt})
-	log.Printf("请求 %s …(若返回 402 会自动签名付款并重试)", *url)
+	log.Print(i18n.T("pay.requesting", *url))
 
 	resp, err := httpClient.Post(*url, "application/json", bytes.NewReader(body))
 	if err != nil {
-		log.Fatalf("请求失败: %v", err)
+		log.Fatal(i18n.T("pay.req_failed", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -77,13 +80,13 @@ func main() {
 		if raw, err := base64.StdEncoding.DecodeString(h); err == nil {
 			var pretty bytes.Buffer
 			if json.Indent(&pretty, raw, "", "  ") == nil {
-				fmt.Printf("\n结算凭据 (PAYMENT-RESPONSE):\n%s\n", pretty.String())
+				fmt.Print(i18n.T("pay.settled", pretty.String()))
 			}
 		}
 	} else if resp.StatusCode == http.StatusPaymentRequired {
 		// 付款未通过。服务端会把原因写在 PAYMENT-REQUIRED 的 error 字段里 ——
 		// 必须看这个才能区分"钱不够"和"实现有错(网络/签名/资产不匹配)"。
-		fmt.Println("\n仍是 402 —— 付款未通过。")
+		fmt.Println(i18n.T("pay.still_402"))
 		if h := resp.Header.Get("PAYMENT-REQUIRED"); h != "" {
 			if raw, err := base64.StdEncoding.DecodeString(h); err == nil {
 				var pr struct {
@@ -95,15 +98,15 @@ func main() {
 					} `json:"accepts"`
 				}
 				if json.Unmarshal(raw, &pr) == nil {
-					fmt.Printf("服务端给出的原因: %s\n", pr.Error)
+					fmt.Print(i18n.T("pay.reason", pr.Error))
 					for _, a := range pr.Accepts {
-						fmt.Printf("要求: %s 上的 %s,金额 %s(最小单位)\n", a.Network, a.Asset, a.Amount)
+						fmt.Print(i18n.T("pay.requires", a.Network, a.Asset, a.Amount))
 					}
 				}
 			}
 		}
-		fmt.Println("若原因指向余额:去 https://faucet.circle.com 领 Base Sepolia 测试 USDC。")
+		fmt.Println(i18n.T("pay.faucet_hint"))
 	}
 
-	fmt.Printf("\n推理结果:\n%s\n", out)
+	fmt.Print(i18n.T("pay.result", out))
 }

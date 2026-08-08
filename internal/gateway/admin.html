@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>demodel 管理后台</title>
+<title>demodel Admin</title>
 <style>
   :root {
     --bg: #0f1115; --panel: #1a1d24; --border: #2a2f3a;
@@ -22,6 +22,13 @@
   header h1 { font-size: 18px; margin: 0; }
   header .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--err); }
   header .dot.on { background: var(--ok); }
+  header .spacer { flex: 1; }
+  .lang-switch { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .lang-switch button {
+    background: none; border: 0; color: var(--muted); padding: 6px 12px;
+    cursor: pointer; font: inherit; font-size: 13px;
+  }
+  .lang-switch button.active { background: var(--accent); color: #fff; }
   nav { display: flex; gap: 4px; padding: 0 24px; border-bottom: 1px solid var(--border); }
   nav button {
     background: none; border: 0; color: var(--muted); padding: 12px 16px; cursor: pointer;
@@ -42,15 +49,17 @@
   .badge.public { background: rgba(139,147,163,.15); color: var(--muted); }
   .badge.gw { background: rgba(210,153,34,.15); color: var(--busy); }
   .badge.node { background: rgba(63,185,80,.15); color: var(--ok); }
+  .badge.self { background: rgba(79,156,249,.2); color: var(--accent); }
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
   th { color: var(--muted); font-weight: 600; }
   td.id { font-family: ui-monospace, monospace; color: var(--accent); }
+  tr.self-row td { background: rgba(79,156,249,.06); }
   .empty { color: var(--muted); padding: 12px 0; }
   .addrs { list-style: none; padding: 0; margin: 0; }
   .addrs li { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); padding: 3px 0; word-break: break-all; }
   label { display: block; color: var(--muted); font-size: 12px; margin: 12px 0 6px; }
-  select, textarea {
+  select, textarea, input {
     width: 100%; background: var(--bg); color: var(--text);
     border: 1px solid var(--border); border-radius: 8px; padding: 10px; font: inherit;
   }
@@ -69,6 +78,8 @@
   }
   pre.err { border-color: var(--err); color: var(--err); }
   .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .note { color: var(--muted); font-size: 13px; line-height: 1.7; padding: 12px 0; }
+  .note code { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; font-size: 12px; }
   .toggle-row { display: flex; align-items: center; gap: 12px; }
   .switch { position: relative; display: inline-block; width: 46px; height: 24px; flex: none; }
   .switch input { opacity: 0; width: 0; height: 0; }
@@ -82,64 +93,80 @@
 <body>
 <header>
   <span id="conn" class="dot"></span>
-  <h1>demodel 管理后台</h1>
+  <h1 data-i18n="app.title">demodel Admin</h1>
+  <span class="spacer"></span>
+  <div class="lang-switch">
+    <button data-lang="en">EN</button>
+    <button data-lang="zh">中文</button>
+  </div>
 </header>
 <nav>
-  <button data-tab="overview" class="active">概览</button>
-  <button data-tab="peers">网络节点</button>
-  <button data-tab="chat">聊天测试</button>
-  <button data-tab="ledger">积分账本</button>
+  <button data-tab="overview" class="active" data-i18n="nav.overview">Overview</button>
+  <button data-tab="peers" data-i18n="nav.peers">Network</button>
+  <button data-tab="chat" data-i18n="nav.chat">Test Chat</button>
+  <button data-tab="ledger" data-i18n="nav.ledger">Credit Ledger</button>
 </nav>
 <main>
   <div id="overview" class="tab active">
     <section>
-      <h2>本节点状态</h2>
-      <div id="status" class="grid"><div class="empty">加载中…</div></div>
-      <label>可接入地址(分享给别人用于 -peer 引种)</label>
+      <h2 data-i18n="ov.status">This Node</h2>
+      <div id="status" class="grid"><div class="empty" data-i18n="common.loading">Loading…</div></div>
+      <label data-i18n="ov.addrs">Reachable addresses (share for -peer bootstrap)</label>
       <ul id="addrs" class="addrs"></ul>
     </section>
     <section>
-      <h2>本机算力开关</h2>
+      <h2 data-i18n="ov.compute">Local Compute Switch</h2>
       <div class="toggle-row">
         <label class="switch"><input type="checkbox" id="serving-toggle"><span class="slider"></span></label>
-        <span id="serving-label" class="empty">加载中…</span>
+        <span id="serving-label" class="empty" data-i18n="common.loading">Loading…</span>
       </div>
-      <p class="hint">关掉后:本机不再用自己的 Ollama 算、也不再向网络宣告本机模型,`/chat` 会强制转发给能跑该模型的<b>远程</b>节点——用来测试「本机不出力也能推理」。P2P 连接保持不变。</p>
+      <p class="hint" data-i18n="ov.compute_hint">When off, this node stops serving inference from its own Ollama and stops advertising local models; /chat is forced to remote nodes. P2P connections stay up.</p>
       <div id="serving-msg"></div>
     </section>
   </div>
 
   <div id="peers" class="tab">
     <section>
-      <h2>网络节点(每 3 秒刷新)</h2>
+      <h2 data-i18n="peers.title">Network Nodes (refreshes every 3s)</h2>
       <table>
-        <thead><tr><th>节点 ID</th><th>硬件</th><th>模型</th><th>空闲/容量</th></tr></thead>
-        <tbody id="peers-body"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+        <thead><tr>
+          <th data-i18n="peers.id">Node ID</th>
+          <th data-i18n="peers.hw">Hardware</th>
+          <th data-i18n="peers.models">Models</th>
+          <th data-i18n="peers.free">Free / Capacity</th>
+        </tr></thead>
+        <tbody id="peers-body"><tr><td colspan="4" class="empty" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
     </section>
   </div>
 
   <div id="chat" class="tab">
     <section>
-      <h2>就地测试推理</h2>
-      <label>模型(本机 + 网络可用模型)</label>
+      <h2 data-i18n="chat.title">Test Inference</h2>
+      <label data-i18n="chat.model">Model (local + network-wide)</label>
       <select id="model"></select>
-      <label>提示词(Prompt)</label>
-      <textarea id="prompt" placeholder="输入一句话测试一下…"></textarea>
-      <button id="send" class="primary">发送</button>
-      <p class="hint">本机没装该模型时,请求会自动转发给网络里能跑它的节点;结果会标明由哪个节点算的。</p>
+      <label data-i18n="chat.prompt">Prompt</label>
+      <textarea id="prompt" data-i18n-ph="chat.placeholder" placeholder="Type something to test…"></textarea>
+      <button id="send" class="primary" data-i18n="chat.send">Send</button>
+      <p class="hint" data-i18n="chat.hint">If this machine lacks the model, the request is forwarded to a node that has it; the result shows which node served it.</p>
       <div id="result" class="result"></div>
     </section>
   </div>
 
   <div id="ledger" class="tab">
     <section>
-      <h2>积分账本(公开 · 任何人可下载验证)</h2>
+      <h2 data-i18n="led.title">Credit Ledger (public · anyone can download and verify)</h2>
       <div id="grant-box"></div>
       <table>
-        <thead><tr><th>类型</th><th>从 → 到</th><th>金额</th><th>说明 / 模型</th></tr></thead>
-        <tbody id="ledger-body"><tr><td colspan="4" class="empty">加载中…</td></tr></tbody>
+        <thead><tr>
+          <th data-i18n="led.type">Type</th>
+          <th data-i18n="led.flow">From → To</th>
+          <th data-i18n="led.amount">Amount</th>
+          <th data-i18n="led.detail">Detail / Model</th>
+        </tr></thead>
+        <tbody id="ledger-body"><tr><td colspan="4" class="empty" data-i18n="common.loading">Loading…</td></tr></tbody>
       </table>
+      <div id="ledger-note"></div>
     </section>
   </div>
 </main>
@@ -149,7 +176,136 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
 const short = (id) => id.length > 16 ? id.slice(0, 8) + "…" + id.slice(-6) : id;
 
+// ---- i18n:默认英语,选择存 localStorage。{0}{1} 是位置参数占位符。----
+const I18N = {
+  en: {
+    "app.title": "demodel Admin",
+    "common.loading": "Loading…",
+    "common.unknown": "unknown",
+    "nav.overview": "Overview", "nav.peers": "Network", "nav.chat": "Test Chat", "nav.ledger": "Credit Ledger",
+    "ov.status": "This Node",
+    "ov.addrs": "Reachable addresses (share for -peer bootstrap)",
+    "ov.no_addrs": "none yet (may not be listening)",
+    "ov.compute": "Local Compute Switch",
+    "ov.compute_hint": "When off, this node stops serving inference from its own Ollama and stops advertising local models; /chat is forced to remote nodes. P2P connections stay up.",
+    "ov.serving_on": "Local compute: <b style='color:var(--ok)'>ON</b> — this node serves inference",
+    "ov.serving_off": "Local compute: <b style='color:var(--busy)'>OFF</b> — forwarding only, inference goes remote",
+    "ov.switching": "Switching…",
+    "ov.switched_on": "Local compute enabled",
+    "ov.switched_off": "Local compute disabled",
+    "ov.switch_failed": "Switch failed: {0}",
+    "st.id": "Node ID", "st.hw": "Hardware", "st.role": "Role", "st.mode": "Mode",
+    "st.default_model": "Default model", "st.free": "Free / Capacity", "st.peers": "Online peers",
+    "st.model_count": "Local models", "st.credits": "Credits", "st.billing": "External billing",
+    "billing.free": "free (x402 off)", "billing.on": "{0} · {1}",
+    "badge.private": "private network", "badge.public": "public", "badge.issuer": "issuer",
+    "badge.gw_off": "gateway only (compute off)", "badge.gw_nomodel": "gateway only (no local model)",
+    "badge.node": "compute node", "badge.self": "this node", "badge.remote": "remote",
+    "badge.grant": "grant", "badge.spend": "spend",
+    "credits.off": "not enabled",
+    "peers.title": "Network Nodes (refreshes every 3s)",
+    "peers.id": "Node ID", "peers.hw": "Hardware", "peers.models": "Models", "peers.free": "Free / Capacity",
+    "peers.alone": "No other nodes online — only this machine. Use -peer to bootstrap.",
+    "chat.title": "Test Inference", "chat.model": "Model (local + network-wide)", "chat.prompt": "Prompt",
+    "chat.placeholder": "Type something to test…", "chat.send": "Send",
+    "chat.hint": "If this machine lacks the model, the request is forwarded to a node that has it; the result shows which node served it.",
+    "chat.no_models": "(no model available in the network)",
+    "chat.running": "Running…",
+    "chat.served_by": "Served by <span class='served'>{0}</span> · {1} ms",
+    "chat.http_err": "{0} ms · HTTP {1}",
+    "led.title": "Credit Ledger (public · anyone can download and verify)",
+    "led.type": "Type", "led.flow": "From → To", "led.amount": "Amount", "led.detail": "Detail / Model",
+    "led.disabled_row": "Credits are not enabled on this node.",
+    "led.disabled_note": "Credits are <b>opt-in</b>. Restart with <code>-issuer-self</code> (this node issues credits) or <code>-issuer &lt;PeerID&gt;</code> (trust another issuer) to enable the ledger.",
+    "led.empty_row": "No entries yet.",
+    "led.empty_note": "Credits are enabled, but nothing has been recorded yet. <b>Local inference is free</b> — entries only appear when a request is forwarded <b>across nodes</b>. Try calling a model that only the other machine has.",
+    "led.grant_to": "Grant credits to a node (issuer only)",
+    "led.grant_ph": "Node PeerID", "led.grant_btn": "Grant",
+    "led.grant_need": "Enter a PeerID and a positive amount",
+    "led.granted": "Granted {0}",
+    "led.tokens": "{0} tok",
+    "auth.prompt": "This node requires an API key:",
+  },
+  zh: {
+    "app.title": "demodel 管理后台",
+    "common.loading": "加载中…",
+    "common.unknown": "未知",
+    "nav.overview": "概览", "nav.peers": "网络节点", "nav.chat": "聊天测试", "nav.ledger": "积分账本",
+    "ov.status": "本节点状态",
+    "ov.addrs": "可接入地址(分享给别人用于 -peer 引种)",
+    "ov.no_addrs": "暂无(可能尚未监听到地址)",
+    "ov.compute": "本机算力开关",
+    "ov.compute_hint": "关掉后:本机不再用自己的 Ollama 算、也不再向网络宣告本机模型,/chat 会强制转发给能跑该模型的远程节点。P2P 连接保持不变。",
+    "ov.serving_on": "本机算力:<b style='color:var(--ok)'>开</b> —— 本机参与推理",
+    "ov.serving_off": "本机算力:<b style='color:var(--busy)'>关</b> —— 本机只转发,推理走远程",
+    "ov.switching": "切换中…",
+    "ov.switched_on": "已开启本机算力",
+    "ov.switched_off": "已关闭本机算力",
+    "ov.switch_failed": "切换失败: {0}",
+    "st.id": "节点 ID", "st.hw": "硬件", "st.role": "角色", "st.mode": "运行模式",
+    "st.default_model": "默认模型", "st.free": "空闲 / 容量", "st.peers": "在线邻居",
+    "st.model_count": "本机模型数", "st.credits": "积分", "st.billing": "对外计费",
+    "billing.free": "免费(未开 x402)", "billing.on": "{0} · {1}",
+    "badge.private": "私有网络", "badge.public": "公网", "badge.issuer": "发行方",
+    "badge.gw_off": "纯网关(算力已关闭)", "badge.gw_nomodel": "纯网关(本机无模型)",
+    "badge.node": "算力节点", "badge.self": "本机", "badge.remote": "远程",
+    "badge.grant": "增发", "badge.spend": "消费",
+    "credits.off": "未启用",
+    "peers.title": "网络节点(每 3 秒刷新)",
+    "peers.id": "节点 ID", "peers.hw": "硬件", "peers.models": "模型", "peers.free": "空闲/容量",
+    "peers.alone": "网络里暂时只有本机。用 -peer 连上别的节点试试。",
+    "chat.title": "就地测试推理", "chat.model": "模型(本机 + 网络可用模型)", "chat.prompt": "提示词(Prompt)",
+    "chat.placeholder": "输入一句话测试一下…", "chat.send": "发送",
+    "chat.hint": "本机没装该模型时,请求会自动转发给网络里能跑它的节点;结果会标明由哪个节点算的。",
+    "chat.no_models": "(网络中暂无可用模型)",
+    "chat.running": "推理中…",
+    "chat.served_by": "由 <span class='served'>{0}</span> 处理 · 耗时 {1} ms",
+    "chat.http_err": "耗时 {0} ms · HTTP {1}",
+    "led.title": "积分账本(公开 · 任何人可下载验证)",
+    "led.type": "类型", "led.flow": "从 → 到", "led.amount": "金额", "led.detail": "说明 / 模型",
+    "led.disabled_row": "本节点未启用积分。",
+    "led.disabled_note": "积分是<b>可选功能</b>,默认不开。重启时加 <code>-issuer-self</code>(本机作为发行方)或 <code>-issuer &lt;PeerID&gt;</code>(信任别人作发行方)即可启用账本。",
+    "led.empty_row": "暂无流水。",
+    "led.empty_note": "积分已启用,但还没有任何记录。<b>本地推理不计费</b> —— 只有<b>跨节点转发</b>才会产生账本条目。试试调用一个只有对方机器才有的模型。",
+    "led.grant_to": "给某节点加分(发行方)",
+    "led.grant_ph": "节点 PeerID", "led.grant_btn": "加分",
+    "led.grant_need": "请填 PeerID 和正数金额",
+    "led.granted": "已加 {0} 分",
+    "led.tokens": "{0} tok",
+    "auth.prompt": "此节点已开启 API Key 鉴权,请输入密钥:",
+  },
+};
+
+let LANG = localStorage.getItem("demodel_lang") || "en";
+function t(key, ...args) {
+  const table = I18N[LANG] || I18N.en;
+  let s = table[key] !== undefined ? table[key] : (I18N.en[key] !== undefined ? I18N.en[key] : key);
+  args.forEach((v, i) => { s = s.split("{" + i + "}").join(v); });
+  return s;
+}
+// 把带 data-i18n / data-i18n-ph 的静态节点刷成当前语言。
+function applyI18n() {
+  document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
+  document.title = t("app.title");
+  document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-ph]").forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
+  document.querySelectorAll(".lang-switch button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.lang === LANG);
+  });
+}
+document.querySelectorAll(".lang-switch button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    LANG = btn.dataset.lang;
+    localStorage.setItem("demodel_lang", LANG);
+    applyI18n();
+    $("grant-box").dataset.ready = "";  // 加分框含文案,允许重建
+    $("grant-box").innerHTML = "";
+    refresh();                          // 动态内容重渲染
+  });
+});
+
 let selfID = "";
+let lastStatus = null;
 let keyPrompted = false;
 
 // API Key:存在 localStorage,所有数据请求都带上 X-API-Key(节点未开鉴权时为空,无影响)。
@@ -162,7 +318,7 @@ function authHeaders(base) {
 function handle401() {
   if (keyPrompted) return;
   keyPrompted = true;
-  const k = window.prompt("此节点已开启 API Key 鉴权,请输入密钥:");
+  const k = window.prompt(t("auth.prompt"));
   if (k) {
     localStorage.setItem("demodel_key", k);
     keyPrompted = false;
@@ -174,7 +330,7 @@ function handle401() {
 document.querySelectorAll("nav button").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll("nav button").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+    document.querySelectorAll(".tab").forEach((tab) => tab.classList.remove("active"));
     btn.classList.add("active");
     $(btn.dataset.tab).classList.add("active");
   });
@@ -195,9 +351,10 @@ async function refresh() {
     const st = await stR.json();
     const peers = await peersR.json();
     selfID = st.id;
+    lastStatus = st;
     renderStatus(st);
     renderServing(st);
-    renderPeers(peers || []);
+    renderPeers(st, peers || []);
     renderModels(st, peers || []);
     renderGrantBox(st);
     refreshLedger();
@@ -209,26 +366,32 @@ async function refresh() {
 
 function renderStatus(s) {
   const mode = s.private
-    ? '<span class="badge private">私有网络</span>'
-    : '<span class="badge public">公网</span>';
+    ? '<span class="badge private">' + t("badge.private") + "</span>"
+    : '<span class="badge public">' + t("badge.public") + "</span>";
   const role = !s.serving
-    ? '<span class="badge gw">纯网关(算力已关闭)</span>'
+    ? '<span class="badge gw">' + t("badge.gw_off") + "</span>"
     : (s.models || []).length
-      ? '<span class="badge node">算力节点</span>'
-      : '<span class="badge gw">纯网关(本机无模型)</span>';
+      ? '<span class="badge node">' + t("badge.node") + "</span>"
+      : '<span class="badge gw">' + t("badge.gw_nomodel") + "</span>";
+  const credits = s.credits_on
+    ? String(s.balance) + (s.issuer ? ' <span class="badge node">' + t("badge.issuer") + "</span>" : "")
+    : '<span class="empty">' + t("credits.off") + "</span>";
   $("status").innerHTML = [
-    kv("节点 ID", '<span style="font-family:ui-monospace,monospace;font-size:12px">' + esc(s.id) + "</span>"),
-    kv("硬件", esc(s.hardware || "未知") + (s.power ? ' <span class="empty">(power ' + s.power + ")</span>" : "")),
-    kv("角色", role),
-    kv("运行模式", mode),
-    kv("默认模型", esc(s.default_model)),
-    kv("空闲 / 容量", (s.capacity - s.load) + " / " + s.capacity),
-    kv("在线邻居", String(s.peer_count)),
-    kv("本机模型数", String((s.models || []).length)),
-    kv("积分", s.credits_on ? (String(s.balance) + (s.issuer ? ' <span class="badge node">发行方</span>' : "")) : '<span class="empty">未启用</span>'),
+    kv(t("st.id"), '<span style="font-family:ui-monospace,monospace;font-size:12px">' + esc(s.id) + "</span>"),
+    kv(t("st.hw"), esc(s.hardware || t("common.unknown")) + (s.power ? ' <span class="empty">(power ' + s.power + ")</span>" : "")),
+    kv(t("st.role"), role),
+    kv(t("st.mode"), mode),
+    kv(t("st.default_model"), esc(s.default_model)),
+    kv(t("st.free"), (s.capacity - s.load) + " / " + s.capacity),
+    kv(t("st.peers"), String(s.peer_count)),
+    kv(t("st.model_count"), String((s.models || []).length)),
+    kv(t("st.credits"), credits),
+    kv(t("st.billing"), s.paid
+      ? esc(t("billing.on", (s.pay && s.pay.price) || "", (s.pay && s.pay.network) || ""))
+      : '<span class="empty">' + t("billing.free") + "</span>"),
   ].join("");
   $("addrs").innerHTML = (s.addrs || []).map((a) => "<li>" + esc(a) + "</li>").join("") ||
-    '<li class="empty">暂无(可能尚未监听到地址)</li>';
+    '<li class="empty">' + t("ov.no_addrs") + "</li>";
 }
 
 function kv(k, v) {
@@ -240,15 +403,13 @@ let servingBusy = false;
 function renderServing(s) {
   if (servingBusy) return;
   $("serving-toggle").checked = s.serving;
-  $("serving-label").innerHTML = s.serving
-    ? '本机算力:<b style="color:var(--ok)">开</b> —— 本机参与推理'
-    : '本机算力:<b style="color:var(--busy)">关</b> —— 本机只转发,推理走远程';
+  $("serving-label").innerHTML = s.serving ? t("ov.serving_on") : t("ov.serving_off");
 }
 
 async function toggleServing() {
   const enabled = $("serving-toggle").checked;
   servingBusy = true;
-  $("serving-msg").textContent = "切换中…";
+  $("serving-msg").textContent = t("ov.switching");
   try {
     const resp = await fetch("/serving", {
       method: "POST",
@@ -256,26 +417,33 @@ async function toggleServing() {
       body: JSON.stringify({ enabled }),
     });
     if (!resp.ok) throw new Error(await resp.text());
-    $("serving-msg").innerHTML = '<span style="color:var(--ok)">已' + (enabled ? "开启" : "关闭") + "本机算力</span>";
+    $("serving-msg").innerHTML = '<span style="color:var(--ok)">' +
+      (enabled ? t("ov.switched_on") : t("ov.switched_off")) + "</span>";
   } catch (e) {
     $("serving-toggle").checked = !enabled; // 失败回滚
-    $("serving-msg").innerHTML = '<span style="color:var(--err)">切换失败: ' + esc(e.message) + "</span>";
+    $("serving-msg").innerHTML = '<span style="color:var(--err)">' + esc(t("ov.switch_failed", e.message)) + "</span>";
   } finally {
     servingBusy = false;
   }
 }
 
-function renderPeers(list) {
-  if (!list.length) {
-    $("peers-body").innerHTML = '<tr><td colspan="4" class="empty">暂无其他在线节点</td></tr>';
-    return;
-  }
-  $("peers-body").innerHTML = list.map((p) => {
+// 网络节点表 = 本机 + 所有邻居。本机排在最前并标注 —— 这张表是"网络全貌",
+// 把自己排除在外会让人误以为本机没在网络里。
+function renderPeers(s, peers) {
+  const self = {
+    id: s.id, hardware: s.hardware, models: s.models || [],
+    load: s.load, capacity: s.capacity, __self: true,
+  };
+  const rows = [self].concat(peers);
+  $("peers-body").innerHTML = rows.map((p) => {
     const free = (p.capacity || 0) - (p.load || 0);
-    const hw = p.hardware ? esc(p.hardware) : '<span class="empty">未知</span>';
-    return "<tr><td class='id'>" + esc(p.id) + "</td><td>" + hw + "</td><td>" +
-      esc((p.models || []).join(", ")) + "</td><td>" + free + " / " + (p.capacity || 0) + "</td></tr>";
-  }).join("");
+    const hw = p.hardware ? esc(p.hardware) : '<span class="empty">' + t("common.unknown") + "</span>";
+    const tag = p.__self ? ' <span class="badge self">' + t("badge.self") + "</span>" : "";
+    return "<tr class='" + (p.__self ? "self-row" : "") + "'><td class='id'>" + esc(p.id) + tag +
+      "</td><td>" + hw + "</td><td>" + esc((p.models || []).join(", ")) +
+      "</td><td>" + free + " / " + (p.capacity || 0) + "</td></tr>";
+  }).join("") + (peers.length ? "" :
+    '<tr><td colspan="4" class="empty">' + t("peers.alone") + "</td></tr>");
 }
 
 // 模型下拉框 = 本机模型 ∪ 所有邻居模型,这样纯网关也能选到远程能跑的模型来测。
@@ -287,7 +455,7 @@ function renderModels(s, peers) {
   const prev = sel.value;
   sel.innerHTML = models.length
     ? models.map((m) => "<option>" + esc(m) + "</option>").join("")
-    : '<option value="">(网络中暂无可用模型)</option>';
+    : '<option value="">' + t("chat.no_models") + "</option>";
   if (models.includes(prev)) sel.value = prev;
   else if (models.includes(s.default_model)) sel.value = s.default_model;
 }
@@ -299,7 +467,7 @@ async function send() {
   const model = $("model").value;
   const btn = $("send");
   btn.disabled = true;
-  $("result").innerHTML = '<div class="meta">推理中…</div>';
+  $("result").innerHTML = '<div class="meta">' + t("chat.running") + "</div>";
   const t0 = performance.now();
   try {
     const resp = await fetch("/chat", {
@@ -310,16 +478,16 @@ async function send() {
     const ms = Math.round(performance.now() - t0);
     if (!resp.ok) {
       const text = await resp.text();
-      $("result").innerHTML = '<div class="meta">耗时 ' + ms + ' ms · HTTP ' + resp.status +
+      $("result").innerHTML = '<div class="meta">' + t("chat.http_err", ms, resp.status) +
         '</div><pre class="err">' + esc(text) + "</pre>";
       return;
     }
     const data = await resp.json();
     const who = data.local
-      ? '<span class="badge node">本机</span> ' + esc(short(data.served_by))
-      : '<span class="badge public">远程</span> ' + esc(short(data.served_by));
-    $("result").innerHTML = '<div class="meta">由 <span class="served">' + who +
-      "</span> 处理 · 耗时 " + ms + ' ms</div><pre>' + esc(data.response) + "</pre>";
+      ? '<span class="badge node">' + t("badge.self") + "</span> " + esc(short(data.served_by))
+      : '<span class="badge public">' + t("badge.remote") + "</span> " + esc(short(data.served_by));
+    $("result").innerHTML = '<div class="meta">' + t("chat.served_by", who, ms) +
+      "</div><pre>" + esc(data.response) + "</pre>";
   } catch (e) {
     $("result").innerHTML = '<pre class="err">' + esc(e.message) + "</pre>";
   } finally {
@@ -335,21 +503,28 @@ async function refreshLedger() {
   } catch (e) { /* 忽略 */ }
 }
 
+// 空账本有两种截然不同的原因,必须分开说 —— 否则用户只会看到一片空白,以为坏了。
 function renderLedger(entries) {
+  const note = $("ledger-note");
   if (!entries.length) {
-    $("ledger-body").innerHTML = '<tr><td colspan="4" class="empty">暂无记录(未启用积分或还没有流水)</td></tr>';
+    const on = lastStatus && lastStatus.credits_on;
+    $("ledger-body").innerHTML = '<tr><td colspan="4" class="empty">' +
+      (on ? t("led.empty_row") : t("led.disabled_row")) + "</td></tr>";
+    note.innerHTML = '<div class="note">' + (on ? t("led.empty_note") : t("led.disabled_note")) + "</div>";
     return;
   }
+  note.innerHTML = "";
   $("ledger-body").innerHTML = entries.slice().reverse().map((e) => {
     if (e.grant) {
       const g = e.grant;
-      return "<tr><td><span class='badge node'>增发</span></td><td class='id'>" + esc(short(g.issuer)) +
-        " → " + esc(short(g.to)) + "</td><td>+" + g.amount + "</td><td>" + esc(g.reason || "") + "</td></tr>";
+      return "<tr><td><span class='badge node'>" + t("badge.grant") + "</span></td><td class='id'>" +
+        esc(short(g.issuer)) + " → " + esc(short(g.to)) + "</td><td>+" + g.amount +
+        "</td><td>" + esc(g.reason || "") + "</td></tr>";
     }
     const r = e.receipt, a = r.auth;
-    return "<tr><td><span class='badge public'>消费</span></td><td class='id'>" + esc(short(a.consumer)) +
-      " → " + esc(short(a.provider)) + "</td><td>-" + r.cost + "</td><td>" + esc(a.model) +
-      " (" + r.tokens + " tok)</td></tr>";
+    return "<tr><td><span class='badge public'>" + t("badge.spend") + "</span></td><td class='id'>" +
+      esc(short(a.consumer)) + " → " + esc(short(a.provider)) + "</td><td>-" + r.cost +
+      "</td><td>" + esc(a.model) + " (" + t("led.tokens", r.tokens) + ")</td></tr>";
   }).join("");
 }
 
@@ -360,19 +535,20 @@ function renderGrantBox(s) {
   if (box.dataset.ready) return; // 只渲染一次,避免覆盖输入
   box.dataset.ready = "1";
   box.innerHTML =
-    '<label>给某节点加分(发行方)</label>' +
-    '<input id="grant-to" placeholder="节点 PeerID" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;font:inherit">' +
+    "<label>" + t("led.grant_to") + "</label>" +
+    '<input id="grant-to" placeholder="' + t("led.grant_ph") + '">' +
     '<div style="display:flex;gap:8px;margin-top:8px;align-items:center">' +
-    '<input id="grant-amt" type="number" value="100" style="width:120px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;font:inherit">' +
-    '<button class="primary" id="grant-btn" style="margin:0">加分</button>' +
-    '<span id="grant-msg" style="font-size:13px"></span></div><hr style="border-color:var(--border);margin:16px 0">';
+    '<input id="grant-amt" type="number" value="100" style="width:120px">' +
+    '<button class="primary" id="grant-btn" style="margin:0">' + t("led.grant_btn") + "</button>" +
+    '<span id="grant-msg" style="font-size:13px"></span></div>' +
+    '<hr style="border-color:var(--border);margin:16px 0">';
   $("grant-btn").addEventListener("click", doGrant);
 }
 
 async function doGrant() {
   const to = $("grant-to").value.trim();
   const amount = parseInt($("grant-amt").value, 10);
-  if (!to || !(amount > 0)) { $("grant-msg").textContent = "请填 PeerID 和正数金额"; return; }
+  if (!to || !(amount > 0)) { $("grant-msg").textContent = t("led.grant_need"); return; }
   try {
     const resp = await fetch("/grant", {
       method: "POST",
@@ -380,7 +556,7 @@ async function doGrant() {
       body: JSON.stringify({ to, amount }),
     });
     if (!resp.ok) throw new Error(await resp.text());
-    $("grant-msg").innerHTML = '<span style="color:var(--ok)">已加 ' + amount + " 分</span>";
+    $("grant-msg").innerHTML = '<span style="color:var(--ok)">' + t("led.granted", amount) + "</span>";
     $("grant-to").value = "";
     refreshLedger();
   } catch (e) {
@@ -390,6 +566,7 @@ async function doGrant() {
 
 $("send").addEventListener("click", send);
 $("serving-toggle").addEventListener("change", toggleServing);
+applyI18n();
 refresh();
 setInterval(refresh, 3000);
 </script>

@@ -5,6 +5,8 @@ import (
 	"log"
 	"time"
 
+	"demodel/internal/i18n"
+
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/peer"
 	drouting "github.com/libp2p/go-libp2p/p2p/discovery/routing"
@@ -27,7 +29,7 @@ func (n *Node) startDHTDiscovery(ctx context.Context, ownPeers []string) {
 	}
 
 	if err := n.dht.Bootstrap(ctx); err != nil {
-		log.Printf("[DHT] bootstrap 失败: %v", err)
+		log.Print(i18n.T("p2p.dht_bootstrap_err", err))
 	}
 
 	// 登记自己 + 周期性查找别人。
@@ -46,7 +48,7 @@ func connectBootstrap(ctx context.Context, n *Node) {
 		}
 		go func(ai peer.AddrInfo) {
 			if err := n.Host.Connect(ctx, ai); err == nil {
-				log.Printf("[DHT] 已接入 bootstrap %s", ai.ID)
+				log.Print(i18n.T("p2p.dht_joined", ai.ID))
 			}
 		}(*pi)
 	}
@@ -57,7 +59,7 @@ func connectAddrs(ctx context.Context, n *Node, addrs []string) {
 	for _, pi := range parseAddrInfos(addrs) {
 		go func(ai peer.AddrInfo) {
 			if err := n.Host.Connect(ctx, ai); err == nil {
-				log.Printf("[DHT] 已接入私有网络入口 %s", ai.ID)
+				log.Print(i18n.T("p2p.dht_private", ai.ID))
 			}
 		}(pi)
 	}
@@ -80,7 +82,7 @@ func (n *Node) findPeersLoop(ctx context.Context, rd *drouting.RoutingDiscovery)
 func (n *Node) discoverOnce(ctx context.Context, rd *drouting.RoutingDiscovery) {
 	peers, err := rd.FindPeers(ctx, rendezvous)
 	if err != nil {
-		log.Printf("[DHT] 查找节点失败: %v", err)
+		log.Print(i18n.T("p2p.dht_find_failed", err))
 		return
 	}
 	self := n.Host.ID()
@@ -94,6 +96,6 @@ func (n *Node) discoverOnce(ctx context.Context, rd *drouting.RoutingDiscovery) 
 		if err := n.Host.Connect(ctx, pi); err != nil {
 			continue
 		}
-		log.Printf("[DHT] 通过暗号发现并连接节点 %s", pi.ID)
+		log.Print(i18n.T("p2p.dht_rendezvous", pi.ID))
 	}
 }

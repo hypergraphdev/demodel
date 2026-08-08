@@ -8,6 +8,8 @@ import (
 	"log"
 	"os"
 
+	"demodel/internal/i18n"
+
 	"github.com/libp2p/go-libp2p/core/pnet"
 )
 
@@ -27,8 +29,8 @@ func loadOrCreatePSK(path string) (pnet.PSK, error) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return nil, fmt.Errorf("写入 swarm.key 失败: %w", err)
 	}
-	log.Printf("[安全] 已生成新的私有网络密钥: %s", path)
-	log.Printf("[安全] 把这个文件安全地拷给你信任的人,他们用 -swarm-key 指向它即可入网")
+	log.Print(i18n.T("p2p.psk_generated", path))
+	log.Print(i18n.T("p2p.psk_share"))
 
 	return pnet.DecodeV1PSK(bytes.NewReader([]byte(content)))
 }

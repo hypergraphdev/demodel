@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"demodel/internal/i18n"
 	"demodel/internal/ledger"
 	"demodel/internal/ollama"
 	"demodel/internal/p2p"
@@ -82,7 +83,7 @@ func (s *Server) apiMux() *http.ServeMux {
 
 // StartAPI 在 addr(如 127.0.0.1:8080)上阻塞提供核心服务 API(/chat /peers /status)。
 func (s *Server) StartAPI(addr string) error {
-	log.Printf("核心服务 API 已启动: http://%s/chat", addr)
+	log.Print(i18n.T("gw.api_started", addr))
 	return http.ListenAndServe(addr, s.apiMux())
 }
 
@@ -91,7 +92,7 @@ func (s *Server) StartAPI(addr string) error {
 func (s *Server) StartAdmin(addr string) error {
 	mux := s.apiMux()
 	mux.HandleFunc("/", s.handleAdmin)
-	log.Printf("管理后台已启动: http://%s/", addr)
+	log.Print(i18n.T("gw.admin_started", addr))
 	return http.ListenAndServe(addr, mux)
 }
 
@@ -303,22 +304,22 @@ func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
 
 // statusResponse 是后台首页展示的"本机状态"快照。
 type statusResponse struct {
-	ID           string   `json:"id"`            // 本节点 PeerID
-	Private      bool     `json:"private"`       // 是否私有网络模式
-	Serving      bool     `json:"serving"`       // 本机是否对外提供算力
-	Hardware     string   `json:"hardware"`      // 本机硬件画像
-	Power        int      `json:"power"`         // 本机性能权重
-	CreditsOn    bool     `json:"credits_on"`    // 是否启用积分系统(节点间结算)
-	Issuer       bool     `json:"issuer"`        // 本机是否为发行方
-	Balance      int      `json:"balance"`       // 本机积分余额
-	Paid         bool     `json:"paid"`          // 对外是否按次收费(x402)
-	PayInfo      string   `json:"pay_info"`      // 收费模式说明(免费 / 价格+网络+收款地址)
-	DefaultModel string   `json:"default_model"` // 不指定模型时的默认值
-	Models       []string `json:"models"`        // 本机当前对外可用的模型(关闭算力后为空)
-	Load         int64    `json:"load"`          // 当前并发推理数
-	Capacity     int      `json:"capacity"`      // 最大并发数
-	PeerCount    int      `json:"peer_count"`    // 在线邻居数
-	Addrs        []string `json:"addrs"`         // 可接入多地址
+	ID           string       `json:"id"`            // 本节点 PeerID
+	Private      bool         `json:"private"`       // 是否私有网络模式
+	Serving      bool         `json:"serving"`       // 本机是否对外提供算力
+	Hardware     string       `json:"hardware"`      // 本机硬件画像
+	Power        int          `json:"power"`         // 本机性能权重
+	CreditsOn    bool         `json:"credits_on"`    // 是否启用积分系统(节点间结算)
+	Issuer       bool         `json:"issuer"`        // 本机是否为发行方
+	Balance      int          `json:"balance"`       // 本机积分余额
+	Paid         bool         `json:"paid"`          // 对外是否按次收费(x402)
+	Pay          x402pay.Info `json:"pay"`           // 收费参数(价格/网络/收款地址);文案由前端按自己的语言拼
+	DefaultModel string       `json:"default_model"` // 不指定模型时的默认值
+	Models       []string     `json:"models"`        // 本机当前对外可用的模型(关闭算力后为空)
+	Load         int64        `json:"load"`          // 当前并发推理数
+	Capacity     int          `json:"capacity"`      // 最大并发数
+	PeerCount    int          `json:"peer_count"`    // 在线邻居数
+	Addrs        []string     `json:"addrs"`         // 可接入多地址
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
@@ -336,7 +337,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Issuer:       s.node.IsIssuer(),
 		Balance:      balance,
 		Paid:         s.pay.Enabled(),
-		PayInfo:      s.pay.Describe(),
+		Pay:          s.pay.Info(),
 		DefaultModel: s.defaultModel,
 		Models:       s.node.Models(),
 		Load:         s.node.Load(),
@@ -401,7 +402,7 @@ func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "增发失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	log.Printf("[账本] 发行方增发 %d 给 %s(%s)", req.Amount, req.To, req.Reason)
+	log.Print(i18n.T("ledger.granted", req.Amount, req.To, req.Reason))
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -423,9 +424,9 @@ func (s *Server) handleServing(w http.ResponseWriter, r *http.Request) {
 	}
 	s.node.SetServing(req.Enabled)
 	if req.Enabled {
-		log.Printf("[管理] 本机算力已开启")
+		log.Print(i18n.T("gw.serving_on"))
 	} else {
-		log.Printf("[管理] 本机算力已关闭(本机退化为纯网关,请求将转发远程)")
+		log.Print(i18n.T("gw.serving_off"))
 	}
 	writeJSON(w, map[string]bool{"serving": req.Enabled})
 }

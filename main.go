@@ -20,6 +20,7 @@ import (
 
 	"demodel/internal/config"
 	"demodel/internal/gateway"
+	"demodel/internal/i18n"
 	"demodel/internal/ledger"
 	"demodel/internal/ollama"
 	"demodel/internal/p2p"
@@ -54,7 +55,9 @@ func main() {
 	payPrice := flag.String("pay-price", x402pay.DefaultPrice, "x402 单次调用价格,如 $0.001")
 	payNetwork := flag.String("pay-network", x402pay.DefaultNetwork, "x402 网络(CAIP-2),默认 Base Sepolia 测试网")
 	payFacilitator := flag.String("pay-facilitator", x402pay.DefaultFacilitator, "x402 facilitator 地址(负责验签与链上结算)")
+	lang := flag.String("lang", "en", "log language / 日志语言: en | zh")
 	flag.Parse()
+	i18n.Set(*lang) // 必须在任何日志之前
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -66,14 +69,14 @@ func main() {
 	// 自己不贡献算力,但仍能把请求转发给网络里能跑该模型的远程节点。
 	models, err := oc.Models(ctx)
 	if err != nil {
-		log.Printf("[警告] 本机 Ollama 不可用(%s): %v —— 以纯网关模式启动,推理将转发给远程节点", *ollamaURL, err)
+		log.Print(i18n.T("boot.ollama_unavailable", *ollamaURL, err))
 		models = nil
 	} else {
-		log.Printf("本机模型: %v", models)
+		log.Print(i18n.T("boot.local_models", models))
 	}
 
 	hw := sysinfo.Detect()
-	log.Printf("本机硬件: %s (power=%d)", hw.Label, hw.Power)
+	log.Print(i18n.T("boot.hardware", hw.Label, hw.Power))
 
 	// 积分系统(可选):有持久身份才能签名;配了受信发行方才真正启用。
 	cfg := config.Load(*configPath)
@@ -83,17 +86,17 @@ func main() {
 	if *identity != "" {
 		priv, err = p2p.LoadOrCreateIdentity(*identity)
 		if err != nil {
-			log.Fatalf("加载身份密钥失败: %v", err)
+			log.Fatal(i18n.T("boot.identity_failed", err))
 		}
 		if pid, e := peer.IDFromPublicKey(priv.GetPublic()); e == nil && *issuerSelf {
 			trusted = append(trusted, pid.String())
 		}
 		led, err = ledger.New(*ledgerPath, trusted)
 		if err != nil {
-			log.Fatalf("加载账本失败: %v", err)
+			log.Fatal(i18n.T("boot.ledger_failed", err))
 		}
 		if led.Enabled() {
-			log.Printf("[积分] 已启用 · 初始积分=%d · 受信发行方=%v", cfg.InitialCredits, trusted)
+			log.Print(i18n.T("boot.credits_on", cfg.InitialCredits, trusted))
 		}
 	}
 
@@ -116,11 +119,11 @@ func main() {
 		InitialCredits: cfg.InitialCredits,
 	})
 	if err != nil {
-		log.Fatalf("启动 P2P 节点失败: %v", err)
+		log.Fatal(i18n.T("boot.node_failed", err))
 	}
-	log.Printf("节点 ID: %s", node.Host.ID())
+	log.Print(i18n.T("boot.node_id", node.Host.ID()))
 	for _, a := range node.FullAddrs() {
-		log.Printf("可接入地址: %s", a)
+		log.Print(i18n.T("boot.addr", a))
 	}
 
 	// 若指定了 bootstrap 节点,主动连接组网(mDNS 不可用时的可靠组网方式)。
@@ -133,7 +136,7 @@ func main() {
 
 	// 安全提醒:把服务绑到非本机地址却没设 API Key,等于把算力裸奔到网络上。
 	if *apiKey == "" && (!strings.HasPrefix(*httpAddr, "127.0.0.1") || (*adminAddr != "" && !strings.HasPrefix(*adminAddr, "127.0.0.1"))) {
-		log.Printf("[警告] 服务绑定到了非本机地址但未设 -api-key,任何人都能调用你的算力。建议设置 -api-key。")
+		log.Print(i18n.T("boot.no_apikey"))
 	}
 
 	// 对外收费闸门:默认 free —— 免费共享,与之前行为完全一致。
@@ -146,30 +149,30 @@ func main() {
 		Facilitator: *payFacilitator,
 	}, gateway.PaidRoutes)
 	if err != nil {
-		log.Fatalf("初始化 x402 收费失败: %v", err)
+		log.Fatal(i18n.T("boot.x402_failed", err))
 	}
-	log.Printf("对外计费: %s", gate.Describe())
+	log.Print(i18n.T("boot.billing", gate.Describe()))
 
 	srv := gateway.New(node, oc, *model, *apiKey, gate)
 
 	// 核心服务 API 与管理后台分两个端口、各跑一个 goroutine,主 goroutine 等退出信号。
 	go func() {
 		if err := srv.StartAPI(*httpAddr); err != nil {
-			log.Fatalf("核心服务退出: %v", err)
+			log.Fatal(i18n.T("boot.api_exit", err))
 		}
 	}()
 	if *adminAddr != "" {
 		go func() {
 			// 后台 UI 是辅助功能:它起不来(如端口被占)只记日志,绝不能拖垮核心节点联网。
 			if err := srv.StartAdmin(*adminAddr); err != nil {
-				log.Printf("[警告] 管理后台启动失败(不影响节点联网与推理): %v", err)
+				log.Print(i18n.T("boot.admin_failed", err))
 			}
 		}()
 	}
 
-	log.Println("已就绪。Ctrl+C 退出。")
+	log.Print(i18n.T("boot.ready"))
 	<-ctx.Done()
-	log.Println("正在关闭…")
+	log.Print(i18n.T("boot.shutdown"))
 	_ = os.Stdout.Sync()
 }
 

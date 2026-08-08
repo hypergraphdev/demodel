@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"demodel/internal/i18n"
 	"demodel/internal/ledger"
 
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
@@ -77,7 +78,7 @@ func (n *Node) broadcastLedger(m ledgerMsg) {
 		return
 	}
 	if err := n.ledgerTopic.Publish(context.Background(), data); err != nil {
-		log.Printf("[账本] 广播失败: %v", err)
+		log.Print(i18n.T("ledger.broadcast_failed", err))
 	}
 }
 
@@ -175,7 +176,7 @@ func (n *Node) ensureInitialGrant(toID string) {
 		return
 	}
 	if err := n.led.ApplyGrant(g); err != nil {
-		log.Printf("[账本] 初始增发失败 %s: %v", toID, err)
+		log.Print(i18n.T("ledger.grant_failed", toID, err))
 		return
 	}
 	n.broadcastLedger(ledgerMsg{Grant: &g})

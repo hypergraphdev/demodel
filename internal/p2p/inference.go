@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"time"
 
+	"demodel/internal/i18n"
 	"demodel/internal/ledger"
 
 	"github.com/libp2p/go-libp2p/core/host"
@@ -45,34 +48,50 @@ func (n *Node) RegisterInferenceHandler(gen LocalGenerator) {
 	n.Host.SetStreamHandler(InferenceProtocol, func(s network.Stream) {
 		defer s.Close()
 		enc := json.NewEncoder(s)
+		// 谁在调用本机 —— 每条日志都带上,否则"别人用了我的算力"这件事在终端里完全看不见。
+		caller := s.Conn().RemotePeer().String()
 
 		var req InferReq
 		if err := json.NewDecoder(s).Decode(&req); err != nil {
+			log.Print(i18n.T("infer.rejected", caller, err))
 			_ = enc.Encode(inferFrame{Error: "解析请求失败: " + err.Error()})
 			return
 		}
 		if !n.Serving() {
+			log.Print(i18n.T("infer.rejected", caller, "serving disabled"))
 			_ = enc.Encode(inferFrame{Error: "该节点已关闭算力"})
 			return
 		}
 		if n.CreditsOn() && req.Auth != nil && req.Auth.Provider != n.ID() {
+			log.Print(i18n.T("infer.rejected", caller, "authorization targets another node"))
 			_ = enc.Encode(inferFrame{Error: "授权对象与本节点不符"})
 			return
 		}
 		if !n.TryAcquire() {
+			log.Print(i18n.T("infer.rejected", caller, "busy: max concurrency reached"))
 			_ = enc.Encode(inferFrame{Error: "节点繁忙,已达最大并发"})
 			return
 		}
 
+		log.Print(i18n.T("infer.recv", caller, req.Model))
+		start := time.Now()
 		tokens, err := gen.GenerateStream(context.Background(), req.Model, req.Prompt, func(delta string) {
 			_ = enc.Encode(inferFrame{Delta: delta})
 		})
 		n.Release()
 		if err != nil {
+			log.Print(i18n.T("infer.failed", caller, req.Model, err))
 			_ = enc.Encode(inferFrame{Error: err.Error()})
 			return
 		}
-		_ = enc.Encode(inferFrame{Done: true, Receipt: n.issueReceipt(req, tokens)})
+
+		rcpt := n.issueReceipt(req, tokens)
+		earned := ""
+		if rcpt != nil {
+			earned = i18n.T("infer.paid", rcpt.Cost)
+		}
+		log.Print(i18n.T("infer.done", caller, req.Model, tokens, time.Since(start).Round(time.Millisecond), earned))
+		_ = enc.Encode(inferFrame{Done: true, Receipt: rcpt})
 	})
 }
 

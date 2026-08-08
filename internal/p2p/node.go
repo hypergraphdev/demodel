@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"demodel/internal/i18n"
 	"demodel/internal/ledger"
 
 	"github.com/libp2p/go-libp2p"
@@ -110,7 +111,7 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 	// 公网中继:部署在 VPS 上时开启,为 NAT 后的家用节点转发,实现"出差连家里"。
 	if cfg.RelayServer {
 		opts = append(opts, libp2p.EnableRelayService())
-		log.Printf("[中继] 已启用公网中继服务,可为其他节点转发连接")
+		log.Print(i18n.T("p2p.relay_on"))
 	}
 
 	// UPnP 默认关闭:不自动在路由器上开洞,需要时显式开启。
@@ -125,7 +126,7 @@ func NewNode(ctx context.Context, cfg Config) (*Node, error) {
 			return nil, err
 		}
 		opts = append(opts, libp2p.PrivateNetwork(psk))
-		log.Printf("[安全] 已启用私有网络(PSK): %s —— 只有持同一把 swarm.key 的节点能加入", cfg.SwarmKeyPath)
+		log.Print(i18n.T("p2p.psk_on", cfg.SwarmKeyPath))
 	}
 
 	// 若提供了静态中继,启用 AutoRelay 在不可达时自动申请中继地址。
@@ -264,19 +265,19 @@ func (n *Node) Bootstrap(ctx context.Context, addrs []string) {
 	for _, s := range addrs {
 		ma, err := multiaddr.NewMultiaddr(s)
 		if err != nil {
-			log.Printf("[bootstrap] 非法地址 %q: %v", s, err)
+			log.Print(i18n.T("p2p.bootstrap_bad", s, err))
 			continue
 		}
 		pi, err := peer.AddrInfoFromP2pAddr(ma)
 		if err != nil {
-			log.Printf("[bootstrap] 解析地址 %q 失败: %v", s, err)
+			log.Print(i18n.T("p2p.bootstrap_parse", s, err))
 			continue
 		}
 		if err := n.Host.Connect(ctx, *pi); err != nil {
-			log.Printf("[bootstrap] 连接 %s 失败: %v", pi.ID, err)
+			log.Print(i18n.T("p2p.bootstrap_failed", pi.ID, err))
 			continue
 		}
-		log.Printf("[bootstrap] 已连接 %s", pi.ID)
+		log.Print(i18n.T("p2p.bootstrap_ok", pi.ID))
 	}
 }
 
@@ -339,7 +340,7 @@ func (n *Node) listenLoop(ctx context.Context, sub *pubsub.Subscription) {
 		if err := json.Unmarshal(msg.Data, &info); err != nil {
 			continue
 		}
-		log.Printf("[心跳] 收到节点 %s 的状态 (负载=%d)", info.ID, info.Load)
+		log.Print(i18n.T("p2p.heartbeat", info.ID, info.Load))
 		n.Reg.Upsert(info, time.Now())
 	}
 }
@@ -368,7 +369,7 @@ func (n *Node) announceLoop(ctx context.Context) {
 				continue
 			}
 			if err := n.topic.Publish(ctx, data); err != nil {
-				log.Printf("广播心跳失败: %v", err)
+				log.Print(i18n.T("p2p.heartbeat_failed", err))
 			}
 		}
 	}
@@ -394,10 +395,10 @@ type mdnsNotifee struct {
 }
 
 func (m *mdnsNotifee) HandlePeerFound(pi peer.AddrInfo) {
-	log.Printf("[mDNS] 发现节点 %s,尝试连接", pi.ID)
+	log.Print(i18n.T("p2p.mdns_found", pi.ID))
 	if err := m.h.Connect(context.Background(), pi); err != nil {
-		log.Printf("[mDNS] 连接 %s 失败: %v", pi.ID, err)
+		log.Print(i18n.T("p2p.mdns_failed", pi.ID, err))
 		return
 	}
-	log.Printf("[mDNS] 已连接 %s", pi.ID)
+	log.Print(i18n.T("p2p.mdns_ok", pi.ID))
 }

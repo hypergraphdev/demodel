@@ -22,6 +22,8 @@ import (
 	"net/http"
 	"strings"
 
+	"demodel/internal/i18n"
+
 	x402 "github.com/x402-foundation/x402/go"
 	x402http "github.com/x402-foundation/x402/go/http"
 	evmserver "github.com/x402-foundation/x402/go/mechanisms/evm/exact/server"
@@ -108,12 +110,29 @@ func New(ctx context.Context, cfg Config, protected []string) (*Gate, error) {
 	return &Gate{srv: srv, cfg: cfg}, nil
 }
 
-// Describe 返回一行可读的收费状态,供启动日志与 /status 展示。
+// Describe 返回一行可读的收费状态,给**启动日志**用(跟随 -lang)。
+// 注意别把它塞进 API 响应:Web 后台有自己的语言设置,两者可能不一致 ——
+// 接口那边用 Info() 拿结构化字段,由前端自己拼文案。
 func (g *Gate) Describe() string {
 	if g == nil {
-		return "免费(未启用 x402)"
+		return i18n.T("billing.free")
 	}
-	return fmt.Sprintf("x402 收费 · %s · %s · 收款 %s", g.cfg.Price, g.cfg.Network, g.cfg.PayTo)
+	return i18n.T("billing.on", g.cfg.Price, g.cfg.Network, g.cfg.PayTo)
+}
+
+// Info 是收费配置的结构化快照,供 /status 返回给前端自行渲染。
+type Info struct {
+	Price   string `json:"price"`
+	Network string `json:"network"`
+	PayTo   string `json:"pay_to"`
+}
+
+// Info 返回当前收费参数;免费模式返回零值。
+func (g *Gate) Info() Info {
+	if g == nil {
+		return Info{}
+	}
+	return Info{Price: g.cfg.Price, Network: g.cfg.Network, PayTo: g.cfg.PayTo}
 }
 
 // Enabled 报告是否处于收费模式。
