@@ -16,11 +16,13 @@ go vet ./...                 # 静态检查
 ./demodel                    # 单机运行(核心API 127.0.0.1:8080,后台 127.0.0.1:8081)
 ./demodel -admin ""          # 关闭 Web 管理后台,只跑核心服务
 ./demodel -swarm-key ./swarm.key   # 私有网络模式(首次自动生成密钥)
+./demodel -pay x402 -pay-to 0x...  # 对外按次收费(默认 free 免费共享)
+go run ./cmd/paytest -url http://127.0.0.1:8080/chat  # 付费调用测试(需 X402_PRIVATE_KEY)
 ./demodel -h                 # 查看全部参数
 ```
 
 **两个端口,职责分开**:核心服务 API(`-http`,默认 8080,供客户端/后台调用)与 Web 管理后台(`-admin`,默认 8081,给人看)各跑一个 HTTP 服务。
-调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,本机状态:`GET /status`,开关本机算力:`POST /serving {"enabled":false}`(关闭后退化为纯网关,/chat 强制转发远程)。以上接口 API 与后台两个端口都提供。
+调用:`POST /chat {"prompt":"..."}`,查看邻居:`GET /peers`,**全网模型分布**:`GET /models`(哪个模型在哪些节点、各剩多少空闲,多机联调必看),本机状态:`GET /status`,开关本机算力:`POST /serving {"enabled":false}`(关闭后退化为纯网关,/chat 强制转发远程)。以上接口 API 与后台两个端口都提供。
 浏览器打开后台地址(默认 http://127.0.0.1:8081/)即 **Web 管理后台**:概览 / 网络节点 / 聊天测试 三个选项卡。
 `/chat` 返回 `served_by`(处理节点的 PeerID)与 `local`(是否本机),后台据此标明结果来自哪个节点。
 **OpenAI 兼容**:`POST /v1/chat/completions`(`stream:true` 为**真流式**,逐 token 经 p2p 流式帧透传后以 SSE 发出)、`GET /v1/models`,鉴权用 `Authorization: Bearer <api-key>`,现成客户端可直接接入。核心是 `completeStream()`(路由+计费+流式),`complete()` 在其上累加文本;`/v1` 把多轮 messages 拍平成 prompt 再走底层。
@@ -58,14 +60,20 @@ go vet ./...                 # 静态检查
 | `internal/p2p/credit.go` | 积分:账本 gossip 广播/接收、追平同步、发行方增发 |
 | `internal/ledger/ledger.go` | 积分账本核心:签名回执/增发、余额、哈希链、防篡改(带单测) |
 | `internal/config/config.go` | 积分/计费配置(issuer 名单、初始积分、模型档次系数) |
+| `internal/x402pay/x402pay.go` | 对外按次收费闸门:x402 协议(规范 v2)+ net/http 适配,默认关闭 |
+| `cmd/paytest/main.go` | x402 付费调用测试客户端(扮演 C 端用户,走完整握手) |
 
 ## 关键约定与设计
 
 - **代码注释一律中文**,保持简洁;函数小、职责单一,避免过度设计。
 - **负载/限流用信号量**:`Node.sem`(带缓冲 channel)。`TryAcquire()/Release()` 配对使用;`Load()` = `len(sem)`。新增需要占用算力的入口都要走 `TryAcquire`。
-- **能力感知路由(本地优先)**:`route()` 先选本机(有模型且有空闲槽位),否则在能跑该模型的远程里选**空闲度(capacity-load)最高**的,平局比 `power`。`-max-concurrent` 因此一身二职——既是限流,也代表机器算力档次(越强设越大,路由会自然多分给它)。`power` 仅平局时择优,是粗略启发值,别当精确性能。
+- **能力感知路由(本地优先)**:`route()` 先选本机(有模型且有空闲槽位),否则在能跑该模型的远程里选**空闲度(capacity-load)最高**的,平局比 `power`。
+- **模型名容错(`matchModel`,带单测)**:客户端常只写 `qwen3`,而各机器装的 tag 不同(`qwen3:14b`)。匹配顺序:精确 → `:latest` → `前缀:`(取字典序最小,结果稳定)。**已带 tag 时只认精确匹配**,不能悄悄换版本。`route()` 一并返回目标机器上的**实际模型名**,转发时必须用它,否则对端 Ollama 找不到模型。`-max-concurrent` 因此一身二职——既是限流,也代表机器算力档次(越强设越大,路由会自然多分给它)。`power` 仅平局时择优,是粗略启发值,别当精确性能。
 - **积分是 opt-in**:只有配了受信发行方(`-issuer`/`-issuer-self`)才启用余额闸门,否则保持免费共享(向后兼容)。启用后跨节点转发要"够付才放行"(不透支),消费签授权、提供者签回执,经 `demodel/ledger` gossip + 定期追平同步达成最终一致(余额是可交换累加,无需共识)。增发须受信 issuer 签名。详见 `docs/INCENTIVE.md`。
 - **`/ledger`、`/balance` 公开不鉴权**(账本设计为人人可查);`/grant` 仅发行方可用且走鉴权。计费 Stage 1 为"每请求一口价=模型档次系数",token 数照记不计费。
+- **双层信任、双套结算**:节点之间(彼此认识)走 `internal/ledger` 的签名积分;对外 C 端(陌生人)走 `internal/x402pay` 的 x402 链上稳定币。**默认都不开**,不强制收费。x402 只拦推理接口(`gateway.PaidRoutes`),元数据与公开账本永远免费。详见 `docs/X402.md`。
+- **x402 是"先结算再推理"(预付)**:结算结果要写进 `PAYMENT-RESPONSE` 响应头,而流式推理一开始写 body 就发不出头了。因此顺序是验签 → 结算 → 写头 → 推理。**改动这里要留意时序**,别把 settle 挪到推理之后。
+- **协议实现一律委托官方 SDK**(`github.com/x402-foundation/x402/go`),header 名与数据结构不自行发明;该 SDK 尚无正式 tag(伪版本),因此全部收在 `internal/x402pay` 一个包里隔离升级影响。
 - **`LocalGenerator` 接口**解耦 p2p 与 ollama —— p2p 不直接依赖 ollama 包。
 - **Config 结构体**传参,避免 `NewNode` 参数膨胀。
 - **本机 Ollama 可选(去中心化核心)**:连不上不退出,以"纯网关"模式启动(空模型列表),`/chat` 自动转发给网络里能跑该模型的远程节点;全网都没有则返回 503。本机能否推理不是前提。
@@ -90,3 +98,6 @@ go vet ./...                 # 静态检查
 
 - `README.md` —— 架构概览与快速上手
 - `docs/DEPLOY.md` —— 完整部署/组网/排错/安全手册
+- `docs/TWO-MAC-TEST.md` —— 两台 Mac 跑不同模型的组网实测手册(逐步命令 + 预期输出 + 排错表)
+- `docs/INCENTIVE.md` —— 积分/账本设计 RFC(含"为什么不上链"的论证与威胁模型)
+- `docs/X402.md` —— 对外按次收费:开关、Base Sepolia 配置、领测试币、付款实测与诚实局限清单
