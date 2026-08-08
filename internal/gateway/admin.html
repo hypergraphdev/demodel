@@ -224,6 +224,7 @@ const I18N = {
     "led.grant_need": "Enter a PeerID and a positive amount",
     "led.granted": "Granted {0}",
     "led.tokens": "{0} tok",
+    "reason.initial": "initial credits", "reason.manual": "manual grant",
     "auth.prompt": "This node requires an API key:",
   },
   zh: {
@@ -272,6 +273,7 @@ const I18N = {
     "led.grant_need": "请填 PeerID 和正数金额",
     "led.granted": "已加 {0} 分",
     "led.tokens": "{0} tok",
+    "reason.initial": "初始积分", "reason.manual": "后台增发",
     "auth.prompt": "此节点已开启 API Key 鉴权,请输入密钥:",
   },
 };
@@ -519,7 +521,7 @@ function renderLedger(entries) {
       const g = e.grant;
       return "<tr><td><span class='badge node'>" + t("badge.grant") + "</span></td><td class='id'>" +
         esc(short(g.issuer)) + " → " + esc(short(g.to)) + "</td><td>+" + g.amount +
-        "</td><td>" + esc(g.reason || "") + "</td></tr>";
+        "</td><td>" + esc(reasonLabel(g.reason)) + "</td></tr>";
     }
     const r = e.receipt, a = r.auth;
     return "<tr><td><span class='badge public'>" + t("badge.spend") + "</span></td><td class='id'>" +
@@ -529,6 +531,14 @@ function renderLedger(entries) {
 }
 
 // 发行方加分入口:仅 issuer 节点显示。
+// 账本里的 reason 是语言中立标识符;能翻的翻,翻不了的(旧账本/自定义)原样显示。
+function reasonLabel(r) {
+  if (!r) return "";
+  const key = "reason." + r;
+  const label = t(key);
+  return label === key ? r : label;
+}
+
 function renderGrantBox(s) {
   const box = $("grant-box");
   if (!s.issuer) { box.innerHTML = ""; return; }

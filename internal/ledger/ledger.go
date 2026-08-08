@@ -41,6 +41,14 @@ type Receipt struct {
 	Sig    []byte        `json:"sig"`
 }
 
+// 增发原因用**语言中立的标识符**,不要写人类语言。
+// Reason 会被签名、进哈希链、gossip 到全网并永久保存 —— 若按各节点的语言写,
+// 同一笔 Grant 在不同节点上内容就不同,签名将无法互相验证。展示层负责翻译。
+const (
+	ReasonInitial = "initial" // 新成员初始积分
+	ReasonManual  = "manual"  // 发行方在后台手动加分
+)
+
 // Grant 受信 issuer 签名的增发记录(初始积分 / 后台加分)。
 type Grant struct {
 	Issuer string `json:"issuer"`

@@ -169,7 +169,7 @@ func (n *Node) ensureInitialGrant(toID string) {
 		Issuer: n.ID(),
 		To:     toID,
 		Amount: n.initialCredits,
-		Reason: "初始积分",
+		Reason: ledger.ReasonInitial,
 		Nonce:  "initial-" + toID,
 	}
 	if err := g.Sign(n.priv); err != nil {

@@ -396,7 +396,7 @@ func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Reason == "" {
-		req.Reason = "后台增发"
+		req.Reason = ledger.ReasonManual
 	}
 	if err := s.node.Grant(req.To, req.Amount, req.Reason); err != nil {
 		http.Error(w, "增发失败: "+err.Error(), http.StatusInternalServerError)
