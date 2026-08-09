@@ -62,7 +62,11 @@ func (s *Server) handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Model == "" {
-		req.Model = s.defaultModel
+		req.Model = s.resolveDefaultModel()
+		if req.Model == "" {
+			oaiError(w, http.StatusServiceUnavailable, "网络中还没有任何可用模型:本机未运行 Ollama,也没有连上能提供模型的节点")
+			return
+		}
 	}
 
 	id := "chatcmpl-" + ledger.NewNonce()

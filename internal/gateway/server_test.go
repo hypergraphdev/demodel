@@ -30,3 +30,27 @@ func TestMatchModel(t *testing.T) {
 		})
 	}
 }
+
+// TestPickModel 覆盖"客户端不指定模型"时的默认值选取。
+// 这里曾经硬编码 gemma4:12b —— 纯网关节点本机没有它、网络里也未必有,
+// 于是所有不带 model 的请求一律 503,而"本机不必装 Ollama"恰恰是本项目的设计前提。
+func TestPickModel(t *testing.T) {
+	cases := []struct {
+		name       string
+		local, all []string
+		expect     string
+	}{
+		{"本机有模型:取排序后第一个,结果稳定", []string{"qwen3.6:latest", "gemma4:12b"}, []string{"gemma4:12b", "qwen3.6:latest"}, "gemma4:12b"},
+		{"纯网关:本机无模型,取全网第一个", nil, []string{"gemma4:31b", "qwen3.6:latest"}, "gemma4:31b"},
+		{"纯网关且尚未连上任何节点", nil, nil, ""},
+		{"本机单模型", []string{"gemma4:12b"}, []string{"gemma4:12b", "qwen3.6:latest"}, "gemma4:12b"},
+		{"本机优先于远程(即便远程字典序更靠前)", []string{"zephyr:7b"}, []string{"aaa:1b", "zephyr:7b"}, "zephyr:7b"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := pickModel(c.local, c.all); got != c.expect {
+				t.Errorf("pickModel(%v, %v) = %q, 期望 %q", c.local, c.all, got, c.expect)
+			}
+		})
+	}
+}

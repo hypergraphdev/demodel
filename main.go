@@ -1,7 +1,7 @@
 // demodel —— 去中心化 AI 节点 MVP。
 //
 // 一个二进制同时扮演两个角色:
-//  1. 算力节点:把本机 Ollama(gemma4:12b)的推理能力贡献给 P2P 网络;
+//  1. 算力节点:把本机 Ollama 的推理能力贡献给 P2P 网络;
 //  2. 接入网关:对外提供 HTTP 接口,自动把请求路由到最空闲的节点。
 //
 // 多台机器各跑一份,通过 libp2p 自动组网,没有任何中心服务器。
@@ -35,7 +35,7 @@ func main() {
 	httpAddr := flag.String("http", "127.0.0.1:8080", "核心服务 API 监听地址(/chat /peers /status,默认仅本机可访问)")
 	adminAddr := flag.String("admin", "127.0.0.1:8081", "Web 管理后台监听地址,独立端口;设为空串则关闭后台")
 	ollamaURL := flag.String("ollama", "http://localhost:11434", "本地 Ollama API 地址")
-	model := flag.String("model", "gemma4:12b", "默认模型")
+	model := flag.String("model", "", "客户端不指定模型时用哪个;留空=自动选(本机优先,纯网关则取全网可用的第一个)")
 	peers := flag.String("peer", "", "要主动连接的 bootstrap 节点多地址,多个用逗号分隔")
 	relays := flag.String("relay", "", "静态中继节点多地址(对称NAT兜底),多个用逗号分隔")
 	swarmKey := flag.String("swarm-key", "", "私有网络密钥文件路径;指定即启用'可信小圈子'模式(不存在会自动生成)")

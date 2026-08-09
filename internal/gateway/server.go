@@ -36,7 +36,7 @@ type Server struct {
 	pay          *x402pay.Gate // nil = 免费模式(默认),非 nil 则推理接口按次收费
 }
 
-// New 创建网关。defaultModel 是客户端不指定模型时的默认值(如 gemma4:12b)。
+// New 创建网关。defaultModel 为空表示自动选(见 resolveDefaultModel);非空则固定用它。
 // apiKey 非空时,/chat /peers /status /serving 需带 X-API-Key 或 Bearer 鉴权。
 // pay 为 nil 表示免费共享(默认);非 nil 时推理接口走 x402 按次付费。
 func New(node *p2p.Node, oc *ollama.Client, defaultModel, apiKey string, pay *x402pay.Gate) *Server {
@@ -118,7 +118,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Model == "" {
-		req.Model = s.defaultModel
+		req.Model = s.resolveDefaultModel()
+		if req.Model == "" {
+			http.Error(w, "网络中还没有任何可用模型:本机未运行 Ollama,也没有连上能提供模型的节点", http.StatusServiceUnavailable)
+			return
+		}
 	}
 
 	c, code, err := s.complete(r.Context(), req.Model, req.Prompt)
@@ -159,7 +163,14 @@ func (s *Server) complete(ctx context.Context, model, prompt string) (completion
 func (s *Server) completeStream(ctx context.Context, model, prompt string, onDelta func(string)) (streamResult, int, error) {
 	target, resolved, local := s.route(model)
 	if !local && target == "" {
-		return streamResult{}, http.StatusServiceUnavailable, fmt.Errorf("网络中暂无能跑该模型的节点: %s", model)
+		// 区分"全网空空如也"与"有模型但没有你要的这个" —— 两者的排查方向完全不同
+		if avail := s.availableModels(); len(avail) == 0 {
+			return streamResult{}, http.StatusServiceUnavailable,
+				fmt.Errorf("网络中还没有任何可用模型:本机未运行 Ollama,也没有连上能提供模型的节点")
+		} else {
+			return streamResult{}, http.StatusServiceUnavailable,
+				fmt.Errorf("网络中暂无能跑 %s 的节点;当前可用: %v", model, avail)
+		}
 	}
 
 	if local {
@@ -338,7 +349,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		Balance:      balance,
 		Paid:         s.pay.Enabled(),
 		Pay:          s.pay.Info(),
-		DefaultModel: s.defaultModel,
+		DefaultModel: s.resolveDefaultModel(),
 		Models:       s.node.Models(),
 		Load:         s.node.Load(),
 		Capacity:     s.node.Capacity(),
@@ -444,6 +455,33 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(data)
+}
+
+// pickModel 在客户端没指定模型时挑一个默认值:
+// 本机有模型就用本机的(排序后取第一个,保证每次结果一致,省一次网络转发),
+// 本机没有(纯网关)就用全网可用模型的第一个;都没有返回空串。
+//
+// 之所以不硬编码某个具体模型名:纯网关节点本机没有任何模型,
+// 硬编码的默认值它自己跑不了、网络里也未必有,结果是所有不指定模型的请求都 503。
+func pickModel(local, all []string) string {
+	if len(local) > 0 {
+		s := append([]string(nil), local...)
+		sort.Strings(s)
+		return s[0]
+	}
+	if len(all) > 0 {
+		return all[0] // availableModels() 已排序去重
+	}
+	return ""
+}
+
+// resolveDefaultModel 返回本次请求该用的默认模型。
+// 显式配了 -model 就尊重它;否则按 pickModel 自动挑。
+func (s *Server) resolveDefaultModel() string {
+	if s.defaultModel != "" {
+		return s.defaultModel
+	}
+	return pickModel(s.node.Models(), s.availableModels())
 }
 
 // matchModel 在一批模型里找出与 want 对应的实际模型名,返回空串表示跑不了。

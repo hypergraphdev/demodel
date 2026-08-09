@@ -138,7 +138,7 @@ curl http://localhost:8080/v1/chat/completions \
 | `-http` | `127.0.0.1:8080` | 核心服务 API 监听地址(/chat /peers /status)|
 | `-admin` | `127.0.0.1:8081` | Web 管理后台监听地址;设为空串 `-admin ""` 关闭后台 |
 | `-ollama` | `http://localhost:11434` | 本地 Ollama API 地址(连不上则以纯网关模式启动)|
-| `-model` | `gemma4:12b` | 客户端未指定时的默认模型 |
+| `-model` | 空 = 自动 | 客户端未指定模型时用哪个。留空则自动选:本机有模型取本机的,纯网关取全网可用的第一个 |
 | `-peer` | (空) | 要主动连接的 bootstrap 节点多地址,逗号分隔 |
 | `-relay` | (空) | 静态中继节点多地址(对称 NAT 兜底),逗号分隔 |
 | `-identity` | `node.key` | 持久身份私钥文件;PeerID 跨重启不变(设空串则每次随机)|
