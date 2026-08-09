@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"demodel/internal/ledger"
+	"github.com/hypergraphdev/demodel/internal/ledger"
 )
 
 // 一组最小可用的 OpenAI 兼容类型(/v1/chat/completions、/v1/models)。

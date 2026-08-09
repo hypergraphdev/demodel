@@ -33,7 +33,7 @@ import (
 	evmclient "github.com/x402-foundation/x402/go/mechanisms/evm/exact/client"
 	evmsigners "github.com/x402-foundation/x402/go/signers/evm"
 
-	"demodel/internal/i18n"
+	"github.com/hypergraphdev/demodel/internal/i18n"
 )
 
 func main() {

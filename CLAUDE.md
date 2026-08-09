@@ -98,13 +98,10 @@ go run ./cmd/paytest -url http://127.0.0.1:8080/chat  # 付费调用测试(需 X
 7. **远程访问靠中继**:公网 VPS 加 `-relay-server` 当中继,家里机器/笔记本用 `-relay` 接入,突破 NAT。配 `-identity` 持久身份让地址稳定。
 8. **转发协议是 v2(流式)**:`InferenceProtocol = /demodel/inference/2.0.0`,响应为流式帧。**与 v1 不兼容,全网需一起升级**(v2 连 v1 会 NewStream 失败,自动跳过该节点,不崩)。
 
-## 远程仓库
-
-`http://github.com/hypergraphdev/demodel.git`(Gitea),主分支 `main`。
-
 ## 文档
 
-- `README.md` —— 架构概览与快速上手
+- `README.md` / `README.zh-CN.md` —— 架构概览与快速上手,**英文为主**(开源门面),中文版同步维护
+- `CONTRIBUTING.md` / `SECURITY.md` —— 贡献指南与安全策略(含"防住什么/防不住什么"清单)
 - `docs/DEPLOY.md` —— 完整部署/组网/排错/安全手册
 - `docs/TWO-MAC-TEST.md` / `docs/TWO-MAC-TEST.en.md` —— 两台 Mac 跑不同模型的组网实测手册(逐步命令 + 预期输出 + 排错表 + 实测记录),中英双语,**改一份要同步另一份**
 - `docs/INCENTIVE.md` —— 积分/账本设计 RFC(含"为什么不上链"的论证与威胁模型)

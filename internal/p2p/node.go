@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"demodel/internal/i18n"
-	"demodel/internal/ledger"
+	"github.com/hypergraphdev/demodel/internal/i18n"
+	"github.com/hypergraphdev/demodel/internal/ledger"
 
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"

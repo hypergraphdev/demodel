@@ -73,7 +73,7 @@ go version   # 应 >= go1.24
 ## 3. 编译
 
 ```bash
-git clone http://github.com/hypergraphdev/demodel.git
+git clone https://github.com/hypergraphdev/demodel.git
 cd demodel
 go build -o demodel .
 # 生成可执行文件 ./demodel

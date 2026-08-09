@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"demodel/internal/i18n"
-	"demodel/internal/ledger"
-	"demodel/internal/ollama"
-	"demodel/internal/p2p"
-	"demodel/internal/x402pay"
+	"github.com/hypergraphdev/demodel/internal/i18n"
+	"github.com/hypergraphdev/demodel/internal/ledger"
+	"github.com/hypergraphdev/demodel/internal/ollama"
+	"github.com/hypergraphdev/demodel/internal/p2p"
+	"github.com/hypergraphdev/demodel/internal/x402pay"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 )

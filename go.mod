@@ -1,4 +1,4 @@
-module demodel
+module github.com/hypergraphdev/demodel
 
 go 1.25.7
 

@@ -22,7 +22,7 @@ import (
 	"net/http"
 	"strings"
 
-	"demodel/internal/i18n"
+	"github.com/hypergraphdev/demodel/internal/i18n"
 
 	x402 "github.com/x402-foundation/x402/go"
 	x402http "github.com/x402-foundation/x402/go/http"

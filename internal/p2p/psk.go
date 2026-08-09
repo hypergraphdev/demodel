@@ -8,7 +8,7 @@ import (
 	"log"
 	"os"
 
-	"demodel/internal/i18n"
+	"github.com/hypergraphdev/demodel/internal/i18n"
 
 	"github.com/libp2p/go-libp2p/core/pnet"
 )

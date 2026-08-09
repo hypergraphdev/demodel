@@ -8,8 +8,8 @@ import (
 	"log"
 	"time"
 
-	"demodel/internal/i18n"
-	"demodel/internal/ledger"
+	"github.com/hypergraphdev/demodel/internal/i18n"
+	"github.com/hypergraphdev/demodel/internal/ledger"
 
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
