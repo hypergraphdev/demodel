@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"demodel/internal/i18n"
@@ -34,13 +36,14 @@ type Server struct {
 	defaultModel string
 	apiKey       string        // 非空则数据接口需鉴权(出差/暴露公网时必备)
 	pay          *x402pay.Gate // nil = 免费模式(默认),非 nil 则推理接口按次收费
+	flight       *inflight     // 已转发未返回的请求数,补偿心跳延迟
 }
 
 // New 创建网关。defaultModel 为空表示自动选(见 resolveDefaultModel);非空则固定用它。
 // apiKey 非空时,/chat /peers /status /serving 需带 X-API-Key 或 Bearer 鉴权。
 // pay 为 nil 表示免费共享(默认);非 nil 时推理接口走 x402 按次付费。
 func New(node *p2p.Node, oc *ollama.Client, defaultModel, apiKey string, pay *x402pay.Gate) *Server {
-	return &Server{node: node, ollama: oc, defaultModel: defaultModel, apiKey: apiKey, pay: pay}
+	return &Server{node: node, ollama: oc, defaultModel: defaultModel, apiKey: apiKey, pay: pay, flight: newInflight()}
 }
 
 // auth 包一层鉴权:apiKey 为空时直接放行(默认仅本机可访问,向后兼容);
@@ -200,6 +203,9 @@ func (s *Server) completeStream(ctx context.Context, model, prompt string, onDel
 		}
 		auth = a
 	}
+	// 在途 +1,返回(无论成败)时 -1 —— 这段窗口正是心跳看不见的部分
+	s.flight.add(servedBy)
+	defer s.flight.done(servedBy)
 	rcpt, err := p2p.RequestRemoteStream(ctx, s.node.Host, target, p2p.InferReq{Model: resolved, Prompt: prompt, Auth: auth}, onDelta)
 	if err != nil {
 		return streamResult{}, http.StatusBadGateway, err
@@ -216,7 +222,8 @@ func (s *Server) completeStream(ctx context.Context, model, prompt string, onDel
 // route 选择由谁处理这次请求(能力感知,本地优先):
 //  1. 本机能跑该模型且还有空闲槽位 → 本机直接算,省一次网络转发,延迟最低(适合"常驻秒回")。
 //  2. 否则(本机没装该模型 / 已满 / 关了算力)→ 在能跑该模型的远程节点里,
-//     选空闲度最高的(空闲度 = capacity-load);空闲度相同则选性能更强的(power 高)。
+//     选空闲度最高的;空闲度相同则选性能更强的(power 高);**仍并列则随机**。
+//     空闲度 = capacity - load - 本地在途数,减去在途是为了补偿 5 秒心跳的盲区。
 //  3. 远程也都满了但本机能跑(只是满)→ 回落本机,让它返回"繁忙"(比"无节点"更准确)。
 //
 // 这样:小模型本机秒回;本机装不下的大模型自动转给大内存机器;本机被打满时溢出到最空闲的强机(如 4090)。
@@ -230,25 +237,25 @@ func (s *Server) route(model string) (target peer.ID, resolved string, local boo
 		return target, localName, true // 本机有空闲,直接本地算
 	}
 
-	bestFree, bestPower := 0, -1
+	cands := make([]candidate, 0, 4)
 	for _, p := range s.node.Reg.Alive(time.Now()) {
 		name := matchModel(p.Models, model)
 		if name == "" {
-			continue
-		}
-		free := p.Capacity - p.Load
-		if free <= 0 || free < bestFree || (free == bestFree && p.Power <= bestPower) {
 			continue
 		}
 		id, err := peer.Decode(p.ID)
 		if err != nil {
 			continue
 		}
-		bestFree, bestPower, resolved = free, p.Power, name
-		target = id
+		// 扣掉本地在途:心跳还没反映出来的那部分负载
+		cands = append(cands, candidate{
+			id: id, resolved: name, power: p.Power,
+			free: p.Capacity - p.Load - s.flight.get(p.ID),
+		})
 	}
-	if target != "" {
-		return target, resolved, false
+	if best := bestCandidates(cands); len(best) > 0 {
+		c := best[rand.IntN(len(best))] // 并列者之间随机,避免总打同一台
+		return c.id, c.resolved, false
 	}
 	// 无空闲远程:本机能跑就回落本机(返回繁忙),否则无节点
 	return target, localName, localName != ""
@@ -455,6 +462,72 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(data)
+}
+
+// inflight 记录"已转发出去但还没返回"的请求数,按目标节点计。
+//
+// 为什么需要它:节点的 load 来自 5 秒一次的心跳。在这 5 秒的盲区里,
+// 所有新请求看到的都是同一个"最空闲"节点,于是全部涌过去 —— 等心跳更新时
+// 那台早就过载了。本地在途计数把这段盲区补上,让连续几个请求能自然分散开。
+type inflight struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func newInflight() *inflight { return &inflight{n: make(map[string]int)} }
+
+func (f *inflight) add(id string) {
+	f.mu.Lock()
+	f.n[id]++
+	f.mu.Unlock()
+}
+
+func (f *inflight) done(id string) {
+	f.mu.Lock()
+	if f.n[id] <= 1 {
+		delete(f.n, id) // 归零就删掉,别让 map 随节点来去无限增长
+	} else {
+		f.n[id]--
+	}
+	f.mu.Unlock()
+}
+
+func (f *inflight) get(id string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n[id]
+}
+
+// candidate 是一个能跑目标模型的远程节点。
+type candidate struct {
+	id       peer.ID
+	resolved string // 该节点上这个模型的实际名字
+	free     int    // 空闲度(已扣除本地在途计数)
+	power    int
+}
+
+// bestCandidates 返回并列最优的候选:空闲度最高,平局再比 power。
+// 返回的是**全部并列者**而不是单个 —— 调用方从中随机取一个,
+// 避免条件相同的几台机器里总是同一台被选中。
+//
+// 之前这里靠 Go map 遍历顺序的随机性来"打散",那是运行时实现的副作用,
+// 既不明确也只在完全平局时才生效。
+func bestCandidates(cands []candidate) []candidate {
+	var best []candidate
+	bestFree, bestPower := 0, -1
+	for _, c := range cands {
+		if c.free <= 0 {
+			continue
+		}
+		switch {
+		case c.free > bestFree || (c.free == bestFree && c.power > bestPower):
+			bestFree, bestPower = c.free, c.power
+			best = []candidate{c}
+		case c.free == bestFree && c.power == bestPower:
+			best = append(best, c)
+		}
+	}
+	return best
 }
 
 // pickModel 在客户端没指定模型时挑一个默认值:

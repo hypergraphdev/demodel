@@ -1,6 +1,11 @@
 package gateway
 
-import "testing"
+import (
+	"sort"
+	"testing"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+)
 
 // TestMatchModel 覆盖跨机器路由最容易踩的坑:客户端只写 "qwen3",
 // 而各台机器装的 tag 各不相同。匹配错会直接变成 503 或调用到错误的模型。
@@ -52,5 +57,76 @@ func TestPickModel(t *testing.T) {
 				t.Errorf("pickModel(%v, %v) = %q, 期望 %q", c.local, c.all, got, c.expect)
 			}
 		})
+	}
+}
+
+// TestBestCandidates 覆盖"多个节点都有同一模型时选谁"。
+// 关键是并列者要**全部**返回,由调用方随机取 —— 否则条件相同的几台机器
+// 会永远只有同一台被选中。
+func TestBestCandidates(t *testing.T) {
+	c := func(name string, free, power int) candidate {
+		return candidate{id: peer.ID(name), resolved: "m", free: free, power: power}
+	}
+	names := func(cs []candidate) []string {
+		out := make([]string, 0, len(cs))
+		for _, x := range cs {
+			out = append(out, string(x.id))
+		}
+		sort.Strings(out)
+		return out
+	}
+	cases := []struct {
+		name   string
+		in     []candidate
+		expect []string
+	}{
+		{"空闲度最高者胜出", []candidate{c("a", 1, 90), c("b", 3, 10)}, []string{"b"}},
+		{"空闲度相同则比 power", []candidate{c("a", 2, 10), c("b", 2, 50)}, []string{"b"}},
+		{"完全并列:全部返回供随机", []candidate{c("a", 2, 10), c("b", 2, 10), c("c", 1, 99)}, []string{"a", "b"}},
+		{"满载的一律排除", []candidate{c("a", 0, 99), c("b", -1, 99)}, nil},
+		{"无候选", nil, nil},
+		{"只有一个可用", []candidate{c("a", 4, 42)}, []string{"a"}},
+		{"更优者出现在后面也能覆盖前面的", []candidate{c("a", 1, 99), c("b", 5, 1)}, []string{"b"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := names(bestCandidates(tc.in))
+			if len(got) != len(tc.expect) {
+				t.Fatalf("bestCandidates = %v, 期望 %v", got, tc.expect)
+			}
+			for i := range got {
+				if got[i] != tc.expect[i] {
+					t.Errorf("bestCandidates = %v, 期望 %v", got, tc.expect)
+				}
+			}
+		})
+	}
+}
+
+// TestInflight 验证在途计数的增减与归零清理(别让 map 随节点来去无限增长)。
+func TestInflight(t *testing.T) {
+	f := newInflight()
+	if f.get("x") != 0 {
+		t.Fatal("初始应为 0")
+	}
+	f.add("x")
+	f.add("x")
+	if f.get("x") != 2 {
+		t.Errorf("两次 add 后应为 2,实际 %d", f.get("x"))
+	}
+	f.done("x")
+	if f.get("x") != 1 {
+		t.Errorf("done 一次后应为 1,实际 %d", f.get("x"))
+	}
+	f.done("x")
+	if f.get("x") != 0 {
+		t.Errorf("归零后应为 0,实际 %d", f.get("x"))
+	}
+	if len(f.n) != 0 {
+		t.Errorf("归零后应从 map 删除,残留 %v", f.n)
+	}
+	f.done("never-added") // 不应 panic 也不该出现负数
+	if f.get("never-added") != 0 {
+		t.Error("对未登记的节点 done 不应产生负数")
 	}
 }
